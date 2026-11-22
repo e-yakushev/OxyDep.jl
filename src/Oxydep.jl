@@ -30,16 +30,25 @@ module OXYDEPModel
 # Switch: which variable groups are modelled.
 #   Ci_ = false → include only Oxydep_bgc.jl
 #                 (6 BGC tracers: NUT, P, HET, POM, DOM, O₂)
-#   Ci_ = true  → include Oxydep_bgc.jl AND Oxydep_Ci.jl
+#   Ci_ = true  → include Oxydep_bgc.jl AND a Ci transformation file
 #                 (adds Ci_free, Ci_PHY, Ci_HET, Ci_POM, Ci_DOM)
+#
+# CECi_ selects which Ci transformation scheme is used (only when Ci_ == true):
+#   CECi_ = false → Oxydep_Ci.jl   (Ci routed along the organic-matter flows)
+#   CECi_ = true  → Oxydep_CECi.jl (partitioning equilibrium + biodegradation /
+#                   hydrolysis / photolysis, ported from the brom_partit FABM module)
+# Both schemes share the same struct and the same five Ci tracers; each reads only the
+# parameters it needs.
 # ======================================================================
 const Ci_ = true
+const CECi_ = true
 
 export OXYDEP
 export bgh_oxydep_boundary_conditions
 export oxydep_sediment_forcings
 
 using TOML
+using KernelAbstractions: @kernel, @index
 using Oceananigans: fields
 using Oceananigans.Units
 using Oceananigans.Fields: Field, TracerFields, CenterField, ZeroField
@@ -53,6 +62,8 @@ using Oceananigans.BoundaryConditions:
     regularize_field_boundary_conditions
 using Oceananigans.Biogeochemistry: AbstractContinuousFormBiogeochemistry
 using Oceananigans.Architectures: architecture
+using Oceananigans.DistributedComputations: synchronize_communication!
+using Oceananigans.ImmersedBoundaries: immersed_cell
 using Oceananigans.Utils: launch!
 using OceanBioME:
     setup_velocity_fields, show_sinking_velocities, Biogeochemistry, ScaleNegativeTracers
@@ -121,7 +132,11 @@ function load_oxydep_params(bgc_file::AbstractString; ci_file::Union{AbstractStr
     # Ci_ additions: load from separate ci_file when Ci_ is enabled
     if Ci_ && ci_file !== nothing
         ci_cfg = TOML.parsefile(ci_file)
-        ci_rate_keys = Set([:r_ci_degrad, :r_ci_free_phy, :r_ci_food_het])
+        # Rate keys stored in 1/day in the TOML and converted to 1/s here. The r_ci_* keys
+        # are used by Oxydep_Ci.jl; the K_* keys by Oxydep_CECi.jl (partitioning scheme).
+        # Kow_*, q10, t_ref, t_upt_min and t_upt_max are not rates and pass through unscaled.
+        ci_rate_keys = Set([:r_ci_degrad, :r_ci_free_phy, :r_ci_food_het,
+            :K_biodegrad, :K_biodegrad_anae, :K_hydrolysis, :K_photolysis])
         if haskey(ci_cfg, "Ci")
             for (k, v) in ci_cfg["Ci"]
                 sym = Symbol(k)
@@ -332,6 +347,18 @@ struct OXYDEP{FT,B,W} <: AbstractContinuousFormBiogeochemistry
     r_ci_free_phy::FT
     r_ci_food_het::FT
     thr_ci_food_het::FT
+    # CECi_ (partitioning scheme, used by Oxydep_CECi.jl)
+    Kow_bio::FT
+    Kow_pom::FT
+    Kow_dom::FT
+    K_biodegrad::FT
+    K_biodegrad_anae::FT
+    K_hydrolysis::FT
+    K_photolysis::FT
+    q10::FT
+    t_ref::FT
+    t_upt_min::FT
+    t_upt_max::FT
     # Internal
     optionals::B
     sinking_velocities::W
@@ -374,6 +401,18 @@ function OXYDEP(grid;
     r_ci_free_phy::FT = 100.0 / day,
     r_ci_food_het::FT = 1.1 / day,
     thr_ci_food_het::FT = 0.001,
+    # CECi_ defaults (partitioning scheme; brom_partit defaults, no decay by default)
+    Kow_bio::FT = 1.0e5,
+    Kow_pom::FT = 1.0e5,
+    Kow_dom::FT = 1.0e5,
+    K_biodegrad::FT = 0.0 / day,
+    K_biodegrad_anae::FT = 0.0 / day,
+    K_hydrolysis::FT = 0.0 / day,
+    K_photolysis::FT = 0.0 / day,
+    q10::FT = 2.0,
+    t_ref::FT = 20.0,
+    t_upt_min::FT = 10.0,
+    t_upt_max::FT = 32.0,
     # Optional
     surface_photosynthetically_active_radiation = PAR⁰,
     light_attenuation_model::LA = TwoBandPhotosyntheticallyActiveRadiation(
@@ -391,6 +430,10 @@ function OXYDEP(grid;
 
     isfinite(chlorophyll_ratio) && chlorophyll_ratio >= 0 ||
         throw(ArgumentError("chlorophyll_ratio must be finite and non-negative (mg Chl/mmol N)"))
+    if CECi_
+        all(k -> isfinite(k) && k > 0, (Kow_bio, Kow_pom, Kow_dom)) ||
+            throw(ArgumentError("CECi partition coefficients must be finite and positive"))
+    end
     sinking_velocities = setup_velocity_fields(sinking_speeds, grid, open_bottom)
     optionals = Val((TS_forced, Chemicals))
 
@@ -407,12 +450,20 @@ function OXYDEP(grid;
         OtoN, CtoN, NtoN, NtoB,
         convert(FT, chlorophyll_ratio),
         r_ci_degrad, r_ci_free_phy, r_ci_food_het, thr_ci_food_het,
+        Kow_bio, Kow_pom, Kow_dom,
+        K_biodegrad, K_biodegrad_anae, K_hydrolysis, K_photolysis,
+        q10, t_ref, t_upt_min, t_upt_max,
         optionals, sinking_velocities,
     )
 
     if scale_negatives
-        scaler = ScaleNegativeTracers(underlying_biogeochemistry, grid)
-        modifiers = isnothing(modifiers) ? scaler : (modifiers..., scaler)
+        scaler = CECi_ ? ScaleNegativeTracers((
+            nitrogen = (:NUT, :P, :HET, :POM, :DOM),
+            oxygen = (:O₂,),
+            contaminant = (:Ci_free, :Ci_PHY, :Ci_HET, :Ci_POM, :Ci_DOM),
+        )) : ScaleNegativeTracers(underlying_biogeochemistry, grid)
+        modifiers = isnothing(modifiers) ? scaler :
+                    modifiers isa Tuple ? (modifiers..., scaler) : (modifiers, scaler)
     end
 
     return Biogeochemistry(underlying_biogeochemistry;
@@ -439,6 +490,10 @@ adapt_structure(to, o::OXYDEP) = OXYDEP(
     adapt(to, o.chlorophyll_ratio),
     adapt(to, o.r_ci_degrad), adapt(to, o.r_ci_free_phy),
     adapt(to, o.r_ci_food_het), adapt(to, o.thr_ci_food_het),
+    adapt(to, o.Kow_bio), adapt(to, o.Kow_pom), adapt(to, o.Kow_dom),
+    adapt(to, o.K_biodegrad), adapt(to, o.K_biodegrad_anae),
+    adapt(to, o.K_hydrolysis), adapt(to, o.K_photolysis),
+    adapt(to, o.q10), adapt(to, o.t_ref), adapt(to, o.t_upt_min), adapt(to, o.t_upt_max),
     adapt(to, o.optionals), adapt(to, o.sinking_velocities),
 )
 
@@ -487,9 +542,14 @@ include("Oxydep_bgc.jl")
 
 # =====================================================================
 # Ci_ addition: Ci transformations (only included when Ci_ == true)
+# CECi_ selects the partitioning scheme (Oxydep_CECi.jl) over the flow-based one.
 # =====================================================================
 if Ci_
-    include("Oxydep_Ci.jl")
+    if CECi_
+        include("Oxydep_CECi.jl")
+    else
+        include("Oxydep_Ci.jl")
+    end
 end
 
 end

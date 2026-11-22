@@ -54,10 +54,10 @@ const PLOT = Dict(
     :Vel     => (label="Velocities [m/s]", colorrange=(0, 0.25), colormap=Reverse(:magma),         whiteline=0.0),
     :Ci_free => (label="Ci_free [mg/m³]",  colorrange=(0, 1.5),   colormap=:turbo,                 whiteline=0.0),
     :Ci_DOM  => (label="Ci_DOM [mg/m³]",   colorrange=(0, 0.1),   colormap=:turbo,                 whiteline=0.0),
-    :Ci_part => (label="Ci_part [mg/m³]",  colorrange=(0, 0.01),  colormap=:turbo,                 whiteline=0.0),
-    :Ci_PHY  => (label="Ci_PHY [mg/m³]",   colorrange=(0, 0.01),  colormap=:turbo,                 whiteline=0.0),
-    :Ci_HET  => (label="Ci_HET [mg/m³]",   colorrange=(0, 0.01),  colormap=:turbo,                 whiteline=0.0),
-    :Ci_POM  => (label="Ci_POM [mg/m³]",   colorrange=(0, 0.01),  colormap=:turbo,                 whiteline=0.0),
+    :Ci_part => (label="Ci_part [mg/m³]",  colorrange=(0, 0.001),  colormap=:turbo,                 whiteline=0.0),
+    :Ci_PHY  => (label="Ci_PHY [mg/m³]",   colorrange=(0, 0.001),  colormap=:turbo,                 whiteline=0.0),
+    :Ci_HET  => (label="Ci_HET [mg/m³]",   colorrange=(0, 0.001),  colormap=:turbo,                 whiteline=0.0),
+    :Ci_POM  => (label="Ci_POM [mg/m³]",   colorrange=(0, 0.001),  colormap=:turbo,                 whiteline=0.0),
     :Ci_float => (label="Ci_float [mg/m³]",  colorrange=(0, 1.5),   colormap=:turbo,                 whiteline=0.0),
 )
 

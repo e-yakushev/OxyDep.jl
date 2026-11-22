@@ -54,7 +54,7 @@ const OXYDEP_TRACERS = (
 const POINT_SOURCE_TRACERS = (:NUT, :DOM, :Ci_free)
 const POINT_SOURCE_LOCATIONS = ((16, 80), (55, 91))
 # Each location receives these tracer loads in mmol/s.
-const POINT_SOURCE_RATES = (NUT = 5f0, DOM = 10f0, Ci_free = 8f0)
+const POINT_SOURCE_RATES = (NUT = 5f0, DOM = 10f0, Ci_free = 4000f0)
 
 struct BottomPointSourceForcing{L,R}
     locations::L
@@ -74,8 +74,8 @@ end
 # The initial-conditions switch: `:uniform` for the uniform state, `:results` for the last record of
 # a previous run's ocean snapshot in `INITIAL_RESULTS_DIRECTORY`. The new run writes to
 # `fjord_results_root("inneroslofjorden_oxydep")` in both cases, so archive what is there first.
-#INITIAL_CONDITIONS_SOURCE = :results
-INITIAL_CONDITIONS_SOURCE = :uniform
+INITIAL_CONDITIONS_SOURCE = :results
+#INITIAL_CONDITIONS_SOURCE = :uniform
 INITIAL_RESULTS_DIRECTORY = fjord_results_root("inneroslofjorden_oxydep_init")
 
 # `true` resumes the run in `fjord_results_root("inneroslofjorden_oxydep")` from its newest
@@ -247,7 +247,8 @@ function inneroslofjorden_oxydep(;
         model_config = OxyDepModel(model, tracers),
         biogeochemistry_config = OxyDepBiogeochemistry(
             normpath(joinpath(@__DIR__, "..", "..", "src", "oxydep_bgc_params.toml")),
-            normpath(joinpath(@__DIR__, "..", "..", "src", "oxydep_ci_params.toml")),
+            #normpath(joinpath(@__DIR__, "..", "..", "src", "oxydep_ci_params.toml")),
+            normpath(joinpath(@__DIR__, "..", "..", "src", "oxydep_ceci_params.toml")),
             surface_PAR,
         ),
         boundary_condition_configs = base.boundary_condition_configs,

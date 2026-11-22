@@ -1,0 +1,47 @@
+# OXYDEP CECi contaminant parameters — loaded in addition to oxydep_bgc_params.toml
+# Values parameterise benzotriazole (ported from the brom_partit FABM config).
+# Rates are in 1/day (converted to 1/s internally by the loader).
+#
+# Iopt and O2_suboxic are OXYDEP struct fields shared with the BGC: set them in
+# oxydep_bgc_params.toml, not here. For benzotriazole the brom_partit config uses
+# O2_suboxic = 30 (already set in [O2]) and Iopt = 50 (set [PHY].Iopt = 50.0,
+# currently 80.0).
+
+[Ci]
+# Benzotriazole (CAS 95-14-7): has widespread use in numerous application areas 
+# including products for lubrication, washing and coatings, expected to be 
+# discharged via WWTP effluents and coastal runoff
+# Partitioning coefficients, L/kg (benzotriazole: 31–79; 77.62 per ECHA)
+#Kow_bio = 79.0           # partitioning coeff. BIO/water
+#Kow_pom = 79.0           # partitioning coeff. POM/water
+#Kow_dom = 79.0           # partitioning coeff. DOM/water
+# Decay rates (1/d) (benzotriazole)
+#K_biodegrad = 0.00066      # biodegradation, oxic (658–1050 d half-life)
+#K_biodegrad_anae = 0.00066 # biodegradation, anaerobic
+#K_hydrolysis = 0.00066     # hydrolysis (0.0019 per ECHA)
+#K_photolysis = 0.024       # photolysis (half-life ~4 weeks, up to 0.495 1/d)
+
+# Tributylphosphate (CAS 126-73-8): a polymer additive and pH regulator 
+# with numerous application areas, expected to be discharged via WWTP 
+# effluents, coastal runoff, and air;
+# Partitioning coefficients, L/kg (Tributylphosphate: 31–79; 77.62 per ECHA)
+Kow_bio = 10000.0        # partitioning coeff. BIO/water (log Kow=4, OECD)
+Kow_pom = 10000.0        # partitioning coeff. POM/water
+Kow_dom = 10000.0        # partitioning coeff. DOM/water
+# Decay rates (1/d) (Tributylphosphate)
+K_biodegrad = 0.099       # biodegradation, oxic (half-life <7 days, ECHA)
+K_biodegrad_anae = 0.099  # biodegradation, anaerobic
+K_hydrolysis = 0.00019    # hydrolysis (half-life 11.45 years, USEPA)
+K_photolysis = 0.0        # photolysis (?)
+
+# Q10 temperature dependence of the decay rates
+q10 = 2.0                # rate change at 10 °C
+t_ref = 20.0             # reference temperature (°C)
+t_upt_min = 10.0         # min temperature parameter for q10
+t_upt_max = 32.0         # max temperature parameter for q10
+
+[sinking]
+# Sinking speeds (m/d), magnitudes of the brom_partit downward velocities
+Ci_PHY = 1.0 # Ci_PHY sinking speed (Wphy)
+Ci_HET = 4.0  # Ci_HET sinking speed (Whet)
+Ci_POM = 11.0  # Ci_POM sinking speed (Wsed)
