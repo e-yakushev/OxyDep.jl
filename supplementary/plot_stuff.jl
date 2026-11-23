@@ -22,6 +22,7 @@ export prettydays,
        ZERO_COLOR,
        get_interior,
        plot_ztime,
+       plot_ztime_Ci,
        plot_param_transect,
        plot_bottom_depth_map!,
        compute_pressure_from_depth,
@@ -31,6 +32,7 @@ export prettydays,
        make_bottom_depth_and_transect_figure,
        plot_tracer_subplot_map!,
        bottom_slices_at_day,
+       bottom_slice_at_day,
        oxygen_saturation,
        record_horizontal_tracer,
        record_bottom_tracer,
@@ -156,6 +158,51 @@ function plot_ztime(NUT, O₂, O₂_sat, PHY, HET, T, DOM, POM, S, i, j, times, 
 
     save(joinpath(folder, "ztime_$(i)_$(j).png"), fig)
     @info "Saved ztime_$(i)_$(j) plot in $folder"
+end
+
+# Depth–time slices of the Ci fields at a single horizontal point, mirroring
+# `plot_ztime`. Dissolved (`Ci_float`), particulate (`Ci_part`) and total
+# (`Ci_tot`) carbon are derived from the stored Ci components.
+function plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, i, j, times, z, folder)
+    fig = Figure(size=(1500, 1000), fontsize=20)
+
+    axis_kwargs = (
+        xlabel = "Time (days)",
+        ylabel = "z (m)",
+        xticks = (0:50:times[end]),
+        xtickformat = "{:.0f}",
+    )
+
+    Ci_free_slice = bottom_to_nan(get_interior(Ci_free, i, j, :, :)')
+    Ci_DOM_slice  = bottom_to_nan(get_interior(Ci_DOM, i, j, :, :)')
+    Ci_PHY_slice  = bottom_to_nan(get_interior(Ci_PHY, i, j, :, :)')
+    Ci_HET_slice  = bottom_to_nan(get_interior(Ci_HET, i, j, :, :)')
+    Ci_POM_slice  = bottom_to_nan(get_interior(Ci_POM, i, j, :, :)')
+    Ci_float_slice = Ci_free_slice .+ Ci_DOM_slice
+    Ci_part_slice  = Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
+    Ci_tot_slice   = Ci_free_slice .+ Ci_DOM_slice .+ Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
+
+    panels = [
+        ("Ci_free [mg/m³]", Ci_free_slice),
+        ("Ci_DOM [mg/m³]",  Ci_DOM_slice),
+        ("Ci_PHY [mg/m³]",  Ci_PHY_slice),
+        ("Ci_HET [mg/m³]",  Ci_HET_slice),
+        ("Ci_POM [mg/m³]",  Ci_POM_slice),
+        ("Ci_float [mg/m³]", Ci_float_slice),
+        ("Ci_part [mg/m³]",  Ci_part_slice),
+        ("Ci_tot [mg/m³]",   Ci_tot_slice),
+    ]
+
+    for (panel, (title_str, data)) in enumerate(panels)
+        row    = div(panel - 1, 3) + 1
+        column = mod(panel - 1, 3) + 1
+        ax = Axis(fig[row, 2column - 1]; title=title_str, axis_kwargs...)
+        hm = heatmap!(times / days, z, data, colormap=:turbo, nan_color=LAND_COLOR)
+        Colorbar(fig[row, 2column], hm)
+    end
+
+    save(joinpath(folder, "ztime_Ci_$(i)_$(j).png"), fig)
+    @info "Saved ztime_Ci_$(i)_$(j) plot in $folder"
 end
 
 # ----------------------------------------------------------
@@ -448,6 +495,17 @@ function bottom_slices_at_day(T, S, O₂, P, HET, O₂_sat, DOM, POM, NUT, botto
     return T_slice_bot, S_slice_bot, O₂_slice_bot,
            P_slice_bot, HET_slice_bot, O₂_sat_slice_bot,
            DOM_slice_bot, POM_slice_bot, NUT_slice_bot
+end
+
+# Bottom-layer horizontal slice of a single variable, using the same `bottom_z`
+# index map as `bottom_slices_at_day`.
+function bottom_slice_at_day(variable, bottom_z, day_index)
+    nx, ny = size(bottom_z)
+    slice = Array{Float64}(undef, nx, ny)
+    for i in 1:nx, j in 1:ny
+        slice[i, j] = Float64(variable[i, j, bottom_z[i, j], day_index])
+    end
+    return slice
 end
 
 # ----------------------------------------------------------

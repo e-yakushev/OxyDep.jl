@@ -14,11 +14,11 @@ include("plot_stuff.jl")
 using .plot_nc_stuff
 import .plot_nc_stuff: prettydays, replace_zeros_with_NaN!, raw_slice, mark_water_zeros!,
        tracer_colorrange, LAND_COLOR, ZERO_COLOR, get_interior,
-       plot_ztime, plot_param_transect, plot_bottom_depth_map!,
+       plot_ztime, plot_ztime_Ci, plot_param_transect, plot_bottom_depth_map!,
        compute_pressure_from_depth,
        compute_oxygen_saturation_fields, compute_bottom_index_from_O2,
        vert_transect_slice, make_bottom_depth_and_transect_figure,
-       plot_tracer_subplot_map!, bottom_slices_at_day, oxygen_saturation,
+       plot_tracer_subplot_map!, bottom_slices_at_day, bottom_slice_at_day, oxygen_saturation,
        record_horizontal_tracer, record_bottom_tracer, 
        get_365_days_indices, plot_six_animations_365_days,
        prepare_six_animations
@@ -52,13 +52,13 @@ const PLOT = Dict(
     :u       => (label="u [m/s]",     colorrange=(-0.2, 0.2),colormap=Reverse(:seismic),           whiteline=0.0),
     :v       => (label="v [m/s]",     colorrange=(-0.2, 0.2),colormap=Reverse(:seismic),           whiteline=0.0),
     :Vel     => (label="Velocities [m/s]", colorrange=(0, 0.25), colormap=Reverse(:magma),         whiteline=0.0),
-    :Ci_free => (label="Ci_free [mg/m³]",  colorrange=(0, 1.5),   colormap=:turbo,                 whiteline=0.0),
-    :Ci_DOM  => (label="Ci_DOM [mg/m³]",   colorrange=(0, 0.1),   colormap=:turbo,                 whiteline=0.0),
-    :Ci_part => (label="Ci_part [mg/m³]",  colorrange=(0, 0.001),  colormap=:turbo,                 whiteline=0.0),
-    :Ci_PHY  => (label="Ci_PHY [mg/m³]",   colorrange=(0, 0.001),  colormap=:turbo,                 whiteline=0.0),
-    :Ci_HET  => (label="Ci_HET [mg/m³]",   colorrange=(0, 0.001),  colormap=:turbo,                 whiteline=0.0),
-    :Ci_POM  => (label="Ci_POM [mg/m³]",   colorrange=(0, 0.001),  colormap=:turbo,                 whiteline=0.0),
-    :Ci_float => (label="Ci_float [mg/m³]",  colorrange=(0, 1.5),   colormap=:turbo,                 whiteline=0.0),
+    :Ci_free => (label="Ci_free [mg/m³]",  colorrange=(0, 100.0),   colormap=:turbo,                 whiteline=0.0),
+    :Ci_DOM  => (label="Ci_DOM [mg/m³]",   colorrange=(0, 0.5),   colormap=:turbo,                 whiteline=0.0),
+    :Ci_part => (label="Ci_part [mg/m³]",  colorrange=(0, 0.5),  colormap=:turbo,                 whiteline=0.0),
+    :Ci_PHY  => (label="Ci_PHY [mg/m³]",   colorrange=(0, 0.5),  colormap=:turbo,                 whiteline=0.0),
+    :Ci_HET  => (label="Ci_HET [mg/m³]",   colorrange=(0, 0.5),  colormap=:turbo,                 whiteline=0.0),
+    :Ci_POM  => (label="Ci_POM [mg/m³]",   colorrange=(0, 0.5),  colormap=:turbo,                 whiteline=0.0),
+    :Ci_float => (label="Ci_float [mg/m³]",  colorrange=(0, 100.0),   colormap=:turbo,                 whiteline=0.0),
 )
 
 # Transect-specific overrides (different labels/colormaps/whitelines from maps)
@@ -515,6 +515,12 @@ plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 23, 62, times, depth, fo
 plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 50, 67, times, depth, folder)
 plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 32, 5, times, depth, folder)
 
+if Ci_
+    plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, 23, 62, times, depth, folder)
+    plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, 50, 67, times, depth, folder)
+    plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, 32, 5, times, depth, folder)
+end
+
 ##########################################
 # AVERAGED VALUES OVER THE VOLUME
 #    days = ds["times"][:] ./ 4.0   # seconds → days
@@ -786,26 +792,29 @@ for plot_day in plot_dates
            
     if Ci_
         Ci_free_slice = vert_transect_slice(Ci_free, transect, day_index, Nz)
-        _ = plot_param_transect(Ci_free_slice, PLOT[:Ci_free].label, depth, transect, folder;
-                                colormap=PLOT[:Ci_free].colormap, day_index=plot_day, whiteline=PLOT[:Ci_free].whiteline, colorrange=PLOT[:Ci_free].colorrange, landmask=transect_landmask)
-        Ci_DOM_slice = vert_transect_slice(Ci_DOM, transect, day_index, Nz)
-        _ = plot_param_transect(Ci_DOM_slice, PLOT[:Ci_DOM].label, depth, transect, folder;
-                                colormap=PLOT[:Ci_DOM].colormap, day_index=plot_day, whiteline=PLOT[:Ci_DOM].whiteline, colorrange=PLOT[:Ci_DOM].colorrange, landmask=transect_landmask)
+        Ci_DOM_slice  = vert_transect_slice(Ci_DOM, transect, day_index, Nz)
+        Ci_PHY_slice  = vert_transect_slice(Ci_PHY, transect, day_index, Nz)
+        Ci_HET_slice  = vert_transect_slice(Ci_HET, transect, day_index, Nz)
+        Ci_POM_slice  = vert_transect_slice(Ci_POM, transect, day_index, Nz)
         Ci_diss_slice = Ci_free_slice .+ Ci_DOM_slice
-        _ = plot_param_transect(Ci_diss_slice, PLOT[:Ci_float].label, depth, transect, folder;
-                                colormap=PLOT[:Ci_float].colormap, day_index=plot_day, whiteline=PLOT[:Ci_float].whiteline, colorrange=PLOT[:Ci_float].colorrange, landmask=transect_landmask)
-        Ci_PHY_slice = vert_transect_slice(Ci_PHY, transect, day_index, Nz)
-        _ = plot_param_transect(Ci_PHY_slice, PLOT[:Ci_PHY].label, depth, transect, folder;
-                                colormap=PLOT[:Ci_PHY].colormap, day_index=plot_day, whiteline=PLOT[:Ci_PHY].whiteline, colorrange=PLOT[:Ci_PHY].colorrange, landmask=transect_landmask)
-        Ci_HET_slice = vert_transect_slice(Ci_HET, transect, day_index, Nz)
-        _ = plot_param_transect(Ci_HET_slice, PLOT[:Ci_HET].label, depth, transect, folder;
-                                colormap=PLOT[:Ci_HET].colormap, day_index=plot_day, whiteline=PLOT[:Ci_HET].whiteline, colorrange=PLOT[:Ci_HET].colorrange, landmask=transect_landmask)
-        Ci_POM_slice = vert_transect_slice(Ci_POM, transect, day_index, Nz)
-        _ = plot_param_transect(Ci_POM_slice, PLOT[:Ci_POM].label, depth, transect, folder;
-                                colormap=PLOT[:Ci_POM].colormap, day_index=plot_day, whiteline=PLOT[:Ci_POM].whiteline, colorrange=PLOT[:Ci_POM].colorrange, landmask=transect_landmask)
         Ci_part_slice = Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
-        _ = plot_param_transect(Ci_part_slice, PLOT[:Ci_part].label, depth, transect, folder;
-                                colormap=PLOT[:Ci_part].colormap, day_index=plot_day, whiteline=PLOT[:Ci_part].whiteline, colorrange=PLOT[:Ci_part].colorrange, landmask=transect_landmask)
+
+        dist = transect_distances(transect)
+        fig_ci = Figure(size = (2000, 900), fontsize = 18)
+        Label(fig_ci[0, 1:8], "Ci transects for day $plot_day", fontsize = 26)
+
+        upper = [(:Vel, Vel_transect), (:Ci_free, Ci_free_slice), (:Ci_float, Ci_diss_slice), (:Ci_part, Ci_part_slice)]
+        lower = [(:Ci_PHY, Ci_PHY_slice), (:Ci_HET, Ci_HET_slice), (:Ci_POM, Ci_POM_slice), (:Ci_DOM, Ci_DOM_slice)]
+
+        for (column, (name, data)) in enumerate(upper)
+            plot_transect_panel!(fig_ci, (1, 2column - 1), data, PLOT[name], depth, dist; landmask=transect_landmask)
+        end
+        for (column, (name, data)) in enumerate(lower)
+            plot_transect_panel!(fig_ci, (2, 2column - 1), data, PLOT[name], depth, dist; landmask=transect_landmask)
+        end
+
+        save(joinpath(folder, "Ci_transects_all_day_$(plot_day).png"), fig_ci, px_per_unit = 2)
+        @info "Saved: Ci_transects_all_day_$(plot_day).png"
         end
 
         ####################
@@ -862,12 +871,16 @@ for plot_day in plot_dates
         if Ci_
             fig2 = Figure(size=(fig_width, fig_height))
 
-            plot_tracer_subplot_map!(fig2, (1, 1), Ci_free_slice, PLOT[:Ci_free].label, real_lon, real_lat;
-                                     colorrange=PLOT[:Ci_free].colorrange, colormap=PLOT[:Ci_free].colormap, whiteline=PLOT[:Ci_free].whiteline, landmask=landmask_h)
-            plot_tracer_subplot_map!(fig2, (1, 3), Ci_DOM_slice,  PLOT[:Ci_DOM].label,  real_lon, real_lat;
-                                     colorrange=PLOT[:Ci_DOM].colorrange, colormap=PLOT[:Ci_DOM].colormap, whiteline=PLOT[:Ci_DOM].whiteline, landmask=landmask_h)
+            Ci_diss_slice = Ci_free_slice .+ Ci_DOM_slice
             Ci_part_slice = Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
-            plot_tracer_subplot_map!(fig2, (1, 5), Ci_part_slice, PLOT[:Ci_part].label, real_lon, real_lat;
+
+            plot_velocity_subplot_map!(fig2, (1, 1), Vel_slice, u_slice, v_slice, PLOT[:Vel].label, real_lon, real_lat;
+                                       colorrange=PLOT[:Vel].colorrange, colormap=PLOT[:Vel].colormap)
+            plot_tracer_subplot_map!(fig2, (1, 3), Ci_free_slice, PLOT[:Ci_free].label, real_lon, real_lat;
+                                     colorrange=PLOT[:Ci_free].colorrange, colormap=PLOT[:Ci_free].colormap, whiteline=PLOT[:Ci_free].whiteline, landmask=landmask_h)
+            plot_tracer_subplot_map!(fig2, (1, 5), Ci_diss_slice, PLOT[:Ci_float].label, real_lon, real_lat;
+                                     colorrange=PLOT[:Ci_float].colorrange, colormap=PLOT[:Ci_float].colormap, whiteline=PLOT[:Ci_float].whiteline, landmask=landmask_h)
+            plot_tracer_subplot_map!(fig2, (1, 7), Ci_part_slice, PLOT[:Ci_part].label, real_lon, real_lat;
                                      colorrange=PLOT[:Ci_part].colorrange, colormap=PLOT[:Ci_part].colormap, whiteline=PLOT[:Ci_part].whiteline, landmask=landmask_h)
             plot_tracer_subplot_map!(fig2, (2, 1), Ci_PHY_slice,  PLOT[:Ci_PHY].label,  real_lon, real_lat;
                                      colorrange=PLOT[:Ci_PHY].colorrange, colormap=PLOT[:Ci_PHY].colormap, whiteline=PLOT[:Ci_PHY].whiteline, landmask=landmask_h)
@@ -875,13 +888,8 @@ for plot_day in plot_dates
                                      colorrange=PLOT[:Ci_HET].colorrange, colormap=PLOT[:Ci_HET].colormap, whiteline=PLOT[:Ci_HET].whiteline, landmask=landmask_h)
             plot_tracer_subplot_map!(fig2, (2, 5), Ci_POM_slice,  PLOT[:Ci_POM].label,  real_lon, real_lat;
                                      colorrange=PLOT[:Ci_POM].colorrange, colormap=PLOT[:Ci_POM].colormap, whiteline=PLOT[:Ci_POM].whiteline, landmask=landmask_h)
-            plot_tracer_subplot_map!(fig2, (3, 1), u_slice,       PLOT[:u].label,       real_lon, real_lat;
-                                     colorrange=PLOT[:u].colorrange, colormap=PLOT[:u].colormap, whiteline=PLOT[:u].whiteline)
-            plot_tracer_subplot_map!(fig2, (3, 3), v_slice,       PLOT[:v].label,       real_lon, real_lat;
-                                     colorrange=PLOT[:v].colorrange, colormap=PLOT[:v].colormap, whiteline=PLOT[:v].whiteline)
-             Ci_diss_slice = Ci_free_slice .+ Ci_DOM_slice
-            plot_tracer_subplot_map!(fig2, (3, 5), Ci_diss_slice, PLOT[:Ci_float].label, real_lon, real_lat;
-                                     colorrange=PLOT[:Ci_float].colorrange, colormap=PLOT[:Ci_float].colormap, whiteline=PLOT[:Ci_float].whiteline, landmask=landmask_h)
+            plot_tracer_subplot_map!(fig2, (2, 7), Ci_DOM_slice,  PLOT[:Ci_DOM].label,  real_lon, real_lat;
+                                     colorrange=PLOT[:Ci_DOM].colorrange, colormap=PLOT[:Ci_DOM].colormap, whiteline=PLOT[:Ci_DOM].whiteline, landmask=landmask_h)
             save(joinpath(folder, "map2_iz_$(depth_index)_day_$(plot_day).png"), fig2)
             @info "Saved: map2_iz_$(depth_index)_day_$(plot_day).png"
         end
@@ -920,6 +928,39 @@ for plot_day in plot_dates
 
     save(joinpath(folder, "map_bottom_day_$(plot_day).png"), fig_b)
     @info "Saved: map_bottom_day_$(plot_day).png"
+
+    # bottom maps of the Ci fields for this day
+    if Ci_
+        fig_b2 = Figure(size=(fig_width, fig_height))
+
+        Ci_free_slice_bot = bottom_slice_at_day(Ci_free, bottom_z, day_index)
+        Ci_DOM_slice_bot  = bottom_slice_at_day(Ci_DOM, bottom_z, day_index)
+        Ci_PHY_slice_bot  = bottom_slice_at_day(Ci_PHY, bottom_z, day_index)
+        Ci_HET_slice_bot  = bottom_slice_at_day(Ci_HET, bottom_z, day_index)
+        Ci_POM_slice_bot  = bottom_slice_at_day(Ci_POM, bottom_z, day_index)
+        Ci_diss_slice_bot = Ci_free_slice_bot .+ Ci_DOM_slice_bot
+        Ci_part_slice_bot = Ci_PHY_slice_bot .+ Ci_HET_slice_bot .+ Ci_POM_slice_bot
+
+        plot_velocity_subplot_map!(fig_b2, (1, 1), Vel_slice_bot, u_slice_bot, v_slice_bot, PLOT[:Vel].label, real_lon, real_lat;
+                                   colorrange=PLOT[:Vel].colorrange, colormap=PLOT[:Vel].colormap)
+        plot_tracer_subplot_map!(fig_b2, (1, 3), Ci_free_slice_bot, PLOT[:Ci_free].label, real_lon, real_lat;
+                                 colorrange=PLOT[:Ci_free].colorrange, colormap=PLOT[:Ci_free].colormap, whiteline=PLOT[:Ci_free].whiteline, landmask=bottom_landmask)
+        plot_tracer_subplot_map!(fig_b2, (1, 5), Ci_diss_slice_bot, PLOT[:Ci_float].label, real_lon, real_lat;
+                                 colorrange=PLOT[:Ci_float].colorrange, colormap=PLOT[:Ci_float].colormap, whiteline=PLOT[:Ci_float].whiteline, landmask=bottom_landmask)
+        plot_tracer_subplot_map!(fig_b2, (1, 7), Ci_part_slice_bot, PLOT[:Ci_part].label, real_lon, real_lat;
+                                 colorrange=PLOT[:Ci_part].colorrange, colormap=PLOT[:Ci_part].colormap, whiteline=PLOT[:Ci_part].whiteline, landmask=bottom_landmask)
+        plot_tracer_subplot_map!(fig_b2, (2, 1), Ci_PHY_slice_bot,  PLOT[:Ci_PHY].label,  real_lon, real_lat;
+                                 colorrange=PLOT[:Ci_PHY].colorrange, colormap=PLOT[:Ci_PHY].colormap, whiteline=PLOT[:Ci_PHY].whiteline, landmask=bottom_landmask)
+        plot_tracer_subplot_map!(fig_b2, (2, 3), Ci_HET_slice_bot,  PLOT[:Ci_HET].label,  real_lon, real_lat;
+                                 colorrange=PLOT[:Ci_HET].colorrange, colormap=PLOT[:Ci_HET].colormap, whiteline=PLOT[:Ci_HET].whiteline, landmask=bottom_landmask)
+        plot_tracer_subplot_map!(fig_b2, (2, 5), Ci_POM_slice_bot,  PLOT[:Ci_POM].label,  real_lon, real_lat;
+                                 colorrange=PLOT[:Ci_POM].colorrange, colormap=PLOT[:Ci_POM].colormap, whiteline=PLOT[:Ci_POM].whiteline, landmask=bottom_landmask)
+        plot_tracer_subplot_map!(fig_b2, (2, 7), Ci_DOM_slice_bot,  PLOT[:Ci_DOM].label,  real_lon, real_lat;
+                                 colorrange=PLOT[:Ci_DOM].colorrange, colormap=PLOT[:Ci_DOM].colormap, whiteline=PLOT[:Ci_DOM].whiteline, landmask=bottom_landmask)
+
+        save(joinpath(folder, "map_bottom_Ci_day_$(plot_day).png"), fig_b2)
+        @info "Saved: map_bottom_Ci_day_$(plot_day).png"
+    end
 end
 
 ##########################################
@@ -973,6 +1014,10 @@ if maps_animations_
         record_horizontal_tracer(Ci_DOM,  times, folder, "Ci_DOM",  PLOT[:Ci_DOM].label,
                                 real_lon, real_lat;
                                 colorrange=PLOT[:Ci_DOM].colorrange, colormap=PLOT[:Ci_DOM].colormap, iz=Nz, speed=animation_speed, water_mask=water_mask)
+
+        record_bottom_tracer(Ci_free, "Ci_free_bottom", Nz, times, folder,
+                            real_lon, real_lat;
+                            colorrange=PLOT[:Ci_free].colorrange, colormap=PLOT[:Ci_free].colormap, figsize=(400, 550), speed=animation_speed, water_mask=water_mask)
     end
 
     record_bottom_tracer(O₂, "O2_bottom", Nz, times, folder,
