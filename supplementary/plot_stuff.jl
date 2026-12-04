@@ -27,6 +27,7 @@ export prettydays,
        plot_bottom_depth_map!,
        compute_pressure_from_depth,
        compute_oxygen_saturation_fields,
+    compute_bottom_index_from_tracer,
        compute_bottom_index_from_O2,
        vert_transect_slice,
        make_bottom_depth_and_transect_figure,
@@ -163,7 +164,8 @@ end
 # Depth–time slices of the Ci fields at a single horizontal point, mirroring
 # `plot_ztime`. Dissolved (`Ci_float`), particulate (`Ci_part`) and total
 # (`Ci_tot`) carbon are derived from the stored Ci components.
-function plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, i, j, times, z, folder)
+function plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, i, j, times, z, folder;
+                       plot_config=nothing)
     fig = Figure(size=(1500, 1000), fontsize=20)
 
     axis_kwargs = (
@@ -180,24 +182,31 @@ function plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, i, j, times, z, 
     Ci_POM_slice  = bottom_to_nan(get_interior(Ci_POM, i, j, :, :)')
     Ci_float_slice = Ci_free_slice .+ Ci_DOM_slice
     Ci_part_slice  = Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
-    Ci_tot_slice   = Ci_free_slice .+ Ci_DOM_slice .+ Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
+    Ci_tot_slice   = Ci_float_slice .+ Ci_part_slice
 
     panels = [
-        ("Ci_free [mg/m³]", Ci_free_slice),
-        ("Ci_DOM [mg/m³]",  Ci_DOM_slice),
-        ("Ci_PHY [mg/m³]",  Ci_PHY_slice),
-        ("Ci_HET [mg/m³]",  Ci_HET_slice),
-        ("Ci_POM [mg/m³]",  Ci_POM_slice),
-        ("Ci_float [mg/m³]", Ci_float_slice),
-        ("Ci_part [mg/m³]",  Ci_part_slice),
-        ("Ci_tot [mg/m³]",   Ci_tot_slice),
+        (:Ci_free, Ci_free_slice),
+        (:Ci_DOM, Ci_DOM_slice),
+        (:Ci_PHY, Ci_PHY_slice),
+        (:Ci_HET, Ci_HET_slice),
+        (:Ci_POM, Ci_POM_slice),
+        (:Ci_float, Ci_float_slice),
+        (:Ci_part, Ci_part_slice),
+        (:Ci_tot, Ci_tot_slice),
     ]
 
-    for (panel, (title_str, data)) in enumerate(panels)
+    for (panel, (name, data)) in enumerate(panels)
         row    = div(panel - 1, 3) + 1
         column = mod(panel - 1, 3) + 1
+        config = isnothing(plot_config) ? nothing : plot_config[name]
+        title_str = isnothing(config) ? "$name [mg/m³]" : config.label
         ax = Axis(fig[row, 2column - 1]; title=title_str, axis_kwargs...)
-        hm = heatmap!(times / days, z, data, colormap=:turbo, nan_color=LAND_COLOR)
+        hm = if isnothing(config)
+            heatmap!(times / days, z, data, colormap=:turbo, nan_color=LAND_COLOR)
+        else
+            heatmap!(times / days, z, data, colormap=config.colormap,
+                     colorrange=config.colorrange, nan_color=LAND_COLOR)
+        end
         Colorbar(fig[row, 2column], hm)
     end
 
@@ -357,12 +366,12 @@ function compute_oxygen_saturation_fields(T, S, Pressure, O₂)
     return O₂_sat_val, O₂_sat
 end
 
-function compute_bottom_index_from_O2(O₂, Nz)
-    bottom_z = ones(Int, size(O₂, 1), size(O₂, 2))
-    for i = 1:size(O₂, 1)
-        for j = 1:size(O₂, 2)
-            for k = 1:size(O₂, 3)
-                if O₂[i, j, k, 1] != 0
+function compute_bottom_index_from_tracer(tracer, Nz)
+    bottom_z = ones(Int, size(tracer, 1), size(tracer, 2))
+    for i = 1:size(tracer, 1)
+        for j = 1:size(tracer, 2)
+            for k = 1:size(tracer, 3)
+                if tracer[i, j, k, 1] != 0
                     bottom_z[i, j] = k
                     break
                 end
@@ -374,6 +383,8 @@ function compute_bottom_index_from_O2(O₂, Nz)
     end
     return bottom_z
 end
+
+compute_bottom_index_from_O2(O₂, Nz) = compute_bottom_index_from_tracer(O₂, Nz)
 
 # ----------------------------------------------------------
 # Vertical transect slice
@@ -512,6 +523,12 @@ end
 # Movies: horizontal and bottom
 # ----------------------------------------------------------
 
+function movie_output_path(folder, filename)
+    movie_folder = joinpath(folder, "movie")
+    mkpath(movie_folder)
+    return joinpath(movie_folder, filename)
+end
+
 function record_horizontal_tracer(tracer, times, folder, name, label,
                                   longitudes, latitudes;
                                   colorrange=(-1, 30), colormap=:magma,
@@ -546,7 +563,7 @@ function record_horizontal_tracer(tracer, times, folder, name, label,
                    nan_color=LAND_COLOR, lowclip=ZERO_COLOR)
     Colorbar(fig[0, 1], hm, vertical=false)
 
-    record(fig, joinpath(folder, "movie_$(name)_iz_$iz.gif"), 1:Nt,
+    record(fig, movie_output_path(folder, "movie_$(name)_iz_$iz.gif"), 1:Nt,
            framerate=framerate) do i
         iter[] = i
     end
@@ -599,7 +616,7 @@ function record_bottom_tracer(variable, var_name, Nz, times, folder,
     Colorbar(fig[0, 1], hm, vertical=false, label="$(var_name), μM")
 
     Nt = length(times)
-    record(fig, joinpath(folder, "movie_$(var_name).gif"), 1:Nt,
+    record(fig, movie_output_path(folder, "movie_$(var_name).gif"), 1:Nt,
            framerate=framerate) do i
         iter[] = i
     end
@@ -693,7 +710,7 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
     rowgap!(fig.layout, 15)
     colgap!(fig.layout, 10)
 
-    output_file = joinpath(folder, "six_animations_365days_iz_$iz.gif")
+    output_file = movie_output_path(folder, "six_animations_365days_iz_$iz.gif")
     @info "Starting 365-day animation recording with $Nt frames..."
     @info "Output file: $output_file"
     @info "Frame rate: $framerate fps"
