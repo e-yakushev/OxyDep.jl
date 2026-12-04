@@ -52,21 +52,27 @@ const OXYDEP_TRACERS = (
     :NUT, :P, :HET, :POM, :DOM, :O₂, :Ci_free, :Ci_PHY, :Ci_HET, :Ci_POM, :Ci_DOM,
 )
 const POINT_SOURCE_TRACERS = (:NUT, :DOM, :Ci_free)
-const POINT_SOURCE_LOCATIONS = ((16, 80), (55, 91))
-# Each location receives these tracer loads in mmol/s.
-const POINT_SOURCE_RATES = (NUT = 5f0, DOM = 10f0, Ci_free = 4000f0)
+const POINT_SOURCE_LOCATIONS = ((12,66), (54, 99)) # VEAS, BRA
+# Rates are in mmol/s and follow the order of POINT_SOURCE_LOCATIONS.
+const POINT_SOURCE_RATES = (
+    (NUT = 25f0, DOM = 125f0, Ci_free = 4550f0), #BTA VEAS
+    (NUT = 35f0, DOM = 175f0, Ci_free = 1125f0), #BTA BRA
+#    (NUT = 25f0, DOM = 125f0, Ci_free = 900f0), #TBT VEAS
+#    (NUT = 35f0, DOM = 175f0, Ci_free = 308f0), #TBT BRA
+)
 
 struct BottomPointSourceForcing{L,R}
     locations::L
-    rate::R
+    rates::R
 end
 
 @inline function (forcing::BottomPointSourceForcing)(i, j, k, grid, clock, fields)
     bottom = bottommost_active_node(i, j, k, grid, Center(), Center(), Center())
-    source_column =
-        ((i == forcing.locations[1][1]) & (j == forcing.locations[1][2])) |
-        ((i == forcing.locations[2][1]) & (j == forcing.locations[2][2]))
-    rate = ifelse(source_column & bottom, forcing.rate, zero(forcing.rate))
+    source_1 = (i == forcing.locations[1][1]) & (j == forcing.locations[1][2])
+    source_2 = (i == forcing.locations[2][1]) & (j == forcing.locations[2][2])
+    source_rate = ifelse(source_1, forcing.rates[1],
+                         ifelse(source_2, forcing.rates[2], zero(forcing.rates[1])))
+    rate = ifelse(bottom, source_rate, zero(source_rate))
     flux_density = rate / Ax(i, j, k, grid, Center(), Center(), Center())
     return FjordSim.Forcing.forcing_term_x_flux(2, flux_density, i, j, k, grid)
 end
@@ -112,7 +118,10 @@ function oxydep_forcing(base, bgc)
     end
     with_sediment = merge(base, NamedTuple{keys(sediment)}(combined))
     point_sources = NamedTuple{POINT_SOURCE_TRACERS}(map(
-        name -> BottomPointSourceForcing(POINT_SOURCE_LOCATIONS, POINT_SOURCE_RATES[name]),
+        name -> BottomPointSourceForcing(
+            POINT_SOURCE_LOCATIONS,
+            map(rates -> rates[name], POINT_SOURCE_RATES),
+        ),
         POINT_SOURCE_TRACERS,
     ))
     combined = map(keys(point_sources)) do name
