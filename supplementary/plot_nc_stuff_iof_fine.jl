@@ -235,93 +235,33 @@ end
 
 function compute_transect(bottom_z, Nz)
     transect = Vector{Tuple{Int,Int,Int,Int}}()
-    num   = 1
-    lier  = 0
-    drammen = 0
-    oslo  = 1
+    nx, ny = size(bottom_z)
 
-    if drammen == 1
-        println("Computing transect for Drammen fjord...")
-        for j in 1:66
-            max_depth_index = Nz
-            for i in 1:17
-                if max_depth_index < bottom_z[i+1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i+1, j]
+    num = 1
+    # Traverse from north (j = ny, river mouths) to south (j = 1, open boundary).
+    # At each latitude pick the deepest wet cell, tracing the thalweg (deepest channel).
+    for j in ny:-1:1
+        best_i = 0
+        best_k = Nz + 1
+        for i in 1:nx
+            k = bottom_z[i, j]
+            if k > 0 && k < best_k
+                best_k = k
+                best_i = i
             end
+        end
+        if best_i > 0
+            push!(transect, (num, best_i, j, best_k))
+            num += 1
         end
     end
 
-    if lier == 1
-        println("Computing transect for Lier bay fjord...")
-        for j in 1:14
-            max_depth_index = Nz
-            for i in 1:11
-                if max_depth_index < bottom_z[i+1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i+1, j]
-            end
-        end
+    println("Thalweg transect from north (j=$ny) to south (j=1): $(length(transect)) points")
+    if !isempty(transect)
+        (_, i0, j0, k0) = transect[1]
+        (_, i1, j1, k1) = transect[end]
+        println("   Start: (i=$i0, j=$j0, k=$k0)   End: (i=$i1, j=$j1, k=$k1)")
     end
-
-    if oslo == 1
-        println("Computing transect for Oslo fjord...")
-        
-        for j in 1:25 #62 #71
-            max_depth_index = 18 #16 #12
-            for i in 38:-1:1 #27:-1:14
-                if max_depth_index < bottom_z[i-1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i-1, j]
-            end
-        end
-        for j in 25:35 #62 #71
-            max_depth_index = 18 #16 #12
-            for i in 30:-1:1 #27:-1:14
-                if max_depth_index < bottom_z[i-1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i-1, j]
-            end
-        end
-        
-        for j in 36:100 #62 #71
-            max_depth_index = 18 #16 #12
-            for i in 38:-1:1 #27:-1:14
-                if max_depth_index < bottom_z[i-1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i-1, j]
-            end
-        end
-
-        for j in 100:-1:40 #71:-1:34
-            max_depth_index = 18
-            for i in 38:1:50 #27:44
-                if max_depth_index < bottom_z[i+1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i+1, j]
-            end
-        end
-    end
-
-    println("✅ Total transect points found: ", length(transect))
     return transect
 end
 

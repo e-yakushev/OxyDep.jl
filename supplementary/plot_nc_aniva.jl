@@ -9,7 +9,9 @@ using .plot_nc_stuff
 import .plot_nc_stuff: plot_ztime, plot_bottom_depth_map!,
        compute_pressure_from_depth, compute_oxygen_saturation_fields,
        compute_bottom_index_from_O2, plot_tracer_subplot_map!, bottom_slices_at_day,
-       record_horizontal_tracer, record_bottom_tracer
+       record_horizontal_tracer, record_bottom_tracer,
+       compute_transect, vert_transect_slice, plot_param_transect,
+       make_bottom_depth_and_transect_figure
 
 # ===================== GLOBAL THEME =====================
 # Ensures identical fonts across all plots and animations
@@ -23,23 +25,23 @@ CairoMakie.set_theme!(
 
 # ===================== SETUP =====================
 folder   = joinpath(homedir(), "FjordSim_results", "aniva_oxydep")
-filename = joinpath(folder, "snapshots_ocean_20261118T171527.nc")
+filename = joinpath(folder, "snapshots_ocean.nc")
 
 # Scales based on p99 from the given snapshot file.
 # (max is often a single cell at the river mouth or OBC, so we do not use it for the color scale)
 const PLOT = Dict(
-    :T     => (label="T [°C]",     colorrange=(-2, 22),     colormap=Reverse(:RdYlBu),            whiteline=0.0),
-    :S     => (label="S [psu]",    colorrange=(0, 35),      colormap=:viridis,                    whiteline=32.0),
-    :e     => (label="e [m²/s²]",  colorrange=(0, 1.5e-3),  colormap=:viridis,                    whiteline=5e-6),
-    :O2    => (label="O₂ [μM]",    colorrange=(0, 400),     colormap=:turbo,                      whiteline=67.0),
-    :O2sat => (label="O₂ [%]",     colorrange=(0, 150),     colormap=:gist_stern,                 whiteline=100.0),
-    :P     => (label="PHY [μM N]", colorrange=(0, 2.5),     colormap=Reverse(:cubehelix),         whiteline=0.0),
-    :HET   => (label="HET [μM N]", colorrange=(0, 0.8),     colormap=Reverse(:afmhot),            whiteline=0.0),
-    :NUT   => (label="NUT [μM N]", colorrange=(0, 20),      colormap=Reverse(:cherry),            whiteline=0.0),
-    :DOM   => (label="DOM [μM N]", colorrange=(0, 20),      colormap=Reverse(:CMRmap),            whiteline=0.0),
-    :POM   => (label="POM [μM N]", colorrange=(0, 0.6),     colormap=Reverse(:greenbrownterrain), whiteline=0.0),
-    :u     => (label="u [m/s]",    colorrange=(-0.3, 0.3),  colormap=Reverse(:seismic),           whiteline=0.0),
-    :v     => (label="v [m/s]",    colorrange=(-0.3, 0.3),  colormap=Reverse(:seismic),           whiteline=0.0),
+    :T     => (label="T [°C]",     tag="T",        colorrange=(-2, 22),    colormap=Reverse(:RdYlBu),            whiteline=0.0),
+    :S     => (label="S [PSU]",    tag="S",        colorrange=(0, 35),     colormap=:viridis,                    whiteline=32.0),
+    :e     => (label="e [m²/s²]",  tag="e",        colorrange=(0, 1.5e-3), colormap=:viridis,                    whiteline=5e-6),
+    :O2    => (label="O₂ [µM]",    tag="O2_umol",  colorrange=(0, 400),    colormap=:turbo,                      whiteline=67.0),
+    :O2sat => (label="O₂ [%]",     tag="O2_pct",   colorrange=(0, 150),    colormap=:thermal,                 whiteline=100.0),
+    :P     => (label="PHY [µM N]", tag="PHY",      colorrange=(0, 2.5),    colormap=Reverse(:cubehelix),         whiteline=0.0),
+    :HET   => (label="HET [µM N]", tag="HET",      colorrange=(0, 0.8),    colormap=Reverse(:afmhot),            whiteline=0.0),
+    :NUT   => (label="NUT [µM N]", tag="NUT",      colorrange=(0, 20),     colormap=Reverse(:cherry),            whiteline=0.0),
+    :DOM   => (label="DOM [µM N]", tag="DOM",      colorrange=(0, 20),     colormap=Reverse(:CMRmap),            whiteline=0.0),
+    :POM   => (label="POM [µM N]", tag="POM",      colorrange=(0, 0.6),    colormap=Reverse(:greenbrownterrain), whiteline=0.0),
+    :u     => (label="u [m/s]",    tag="u",        colorrange=(-0.3, 0.3), colormap=Reverse(:seismic),           whiteline=0.0),
+    :v     => (label="v [m/s]",    tag="v",        colorrange=(-0.3, 0.3), colormap=Reverse(:seismic),           whiteline=0.0),
 )
 
 plot_dates      = [25, 70, 115, 160, 205, 250, 295, 350]
@@ -98,6 +100,22 @@ for i in 1:data_Nx, j in 1:data_Ny
     O₂[i, j, bz, 1] != 0 && (water_mask[i, j, bz:Nz] .= true)
 end
 @info "Water mask: $(sum(water_mask)) water cells out of $(data_Nx*data_Ny*Nz)"
+
+# ===================== TRANSECT GEOMETRY =====================
+transect = compute_transect(bottom_z, Nz)
+i_vals   = [t[2] for t in transect]
+j_vals   = [t[3] for t in transect]
+
+# Map showing bottom depth with the transect line overlaid
+@info "Bottom depth + transect map…"
+make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon, real_lat, i_vals, j_vals)
+
+# Map showing bottom depth with the transect line overlaid
+@info "Bottom depth + transect map…"
+fig_depth_tr = Figure(size=(1200, 1000))
+plot_bottom_depth_map!(fig_depth_tr, (1, 1), bottom_z, depth;
+                       title_str="Bottom depth (m) + transect line", use_abs=true,
+                       colormap=Reverse(:oslo25), whiteline=0.0)
 
 # ===================== SURFACE ANIMATIONS =====================
 @info "Surface movies…"
@@ -172,6 +190,29 @@ for plot_day in plot_dates
             colorrange=PLOT[:NUT].colorrange, colormap=PLOT[:NUT].colormap, whiteline=PLOT[:NUT].whiteline)
 
         save(joinpath(folder, "map_iz_$(depth_index)_day_$(plot_day).png"), fig)
+    end
+
+    # --- transects for this day ---
+    for (name, data) in (
+    (:T,     T),
+    (:S,     S),
+    (:O2,    O₂),
+    (:O2sat, O₂_sat),
+    (:NUT,   NUT),
+    (:P,     P),
+    (:HET,   HET),
+    (:POM,   POM),
+    (:DOM,   DOM),
+)
+    slice  = vert_transect_slice(data, transect, day_index, Nz)
+    finite = filter(isfinite, vec(slice))
+    @info "$(PLOT[name].tag) transect" day=plot_day nans=count(isnan, slice) total=length(slice) min=minimum(finite) max=maximum(finite) colorrange=PLOT[name].colorrange
+
+    plot_param_transect(slice, PLOT[name].tag, depth, transect, folder;
+                        colormap   = PLOT[name].colormap,
+                        day_index  = plot_day,
+                        whiteline  = PLOT[name].whiteline,
+                        colorrange = PLOT[name].colorrange)
     end
 
     # --- bottom maps (including O₂ and O₂ %) ---
