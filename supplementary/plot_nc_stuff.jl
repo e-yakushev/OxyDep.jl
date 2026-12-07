@@ -7,27 +7,33 @@ using Oceananigans.Utils: maybe_int
 # Number of seconds in a day (for time conversion)
 const days = 24 * 60 * 60
 
-# Distinct colors so dry land reads differently from zero/minimum concentration
-# water cells: land is drawn through `nan_color`, zero/minimum through `lowclip`.
-const LAND_COLOR = :silver
-const ZERO_COLOR = :black
+# Shared colours for every map, animation and transect: land / absence of data
+# is light grey, and a genuine zero (water) value is shown distinctly from the
+# variable's colour scheme via the heatmap's `lowclip`.
+const LAND_COLOR = :lightgray
+const ZERO_COLOR = :white
 
-export LAND_COLOR,
-       ZERO_COLOR,
-       prettydays,
+export prettydays,
        replace_zeros_with_NaN!,
+       raw_slice,
+       mark_water_zeros!,
+       tracer_colorrange,
+       LAND_COLOR,
+       ZERO_COLOR,
        get_interior,
        plot_ztime,
+       plot_ztime_Ci,
        plot_param_transect,
        plot_bottom_depth_map!,
-       compute_transect,
        compute_pressure_from_depth,
        compute_oxygen_saturation_fields,
+    compute_bottom_index_from_tracer,
        compute_bottom_index_from_O2,
        vert_transect_slice,
        make_bottom_depth_and_transect_figure,
        plot_tracer_subplot_map!,
        bottom_slices_at_day,
+       bottom_slice_at_day,
        oxygen_saturation,
        record_horizontal_tracer,
        record_bottom_tracer,
@@ -51,6 +57,31 @@ function replace_zeros_with_NaN!(A, depth_index, day_index)
     slice = Float64.(view(A, :, :, depth_index, day_index))
     @. slice = ifelse(slice == 0, NaN, slice)
     return slice
+end
+
+# Raw horizontal slice (land/dry cells stay as stored zeros). Land is masked
+# separately from genuine zero concentrations by the plotting functions, which
+# receive a `landmask` derived from the water mask.
+function raw_slice(A, depth_index, day_index)
+    return Float64.(view(A, :, :, depth_index, day_index))
+end
+
+# Push exact-zero (water) cells just below `lower` so a heatmap drawn with
+# `lowclip = ZERO_COLOR` renders them in the zero colour instead of the bottom
+# of the colour scheme. Land/no-data cells are expected to be NaN already and
+# are left untouched (NaN compares false here).
+function mark_water_zeros!(A, lower)
+    sentinel = float(lower) - abs(float(lower)) - one(float(lower))
+    @. A = ifelse(A == 0, sentinel, A)
+    return A
+end
+
+# Colour range for a land-masked field: the configured range when given, else
+# the extrema of the finite (water) values.
+function tracer_colorrange(field, colorrange)
+    colorrange === nothing || return colorrange
+    finite = filter(isfinite, vec(field))
+    return isempty(finite) ? (0.0, 1.0) : extrema(finite)
 end
 
 # Helper for interior vs plain arrays
@@ -119,56 +150,109 @@ function plot_ztime(NUT, O₂, O₂_sat, PHY, HET, T, DOM, POM, S, i, j, times, 
     )
 
     axNUT = Axis(fig[1, 1]; title="NUT [μM N]", axis_kwargs...)
-    hmNUT = heatmap!(times / days, z, get_interior(NUT, i, j, :, :)',
-                     colormap=Reverse(:cherry))
+    hmNUT = heatmap!(times / days, z, bottom_to_nan(get_interior(NUT, i, j, :, :)'),
+                     colormap=Reverse(:cherry), nan_color=LAND_COLOR)
     Colorbar(fig[1, 2], hmNUT)
 
     axOXY = Axis(fig[1, 3]; title="O₂ [μM]", axis_kwargs...)
-    O₂_slice = get_interior(O₂, i, j, :, :)'
-    hmOXY = heatmap!(times / days, z, O₂_slice, colormap=:turbo)
+    O₂_slice = bottom_to_nan(get_interior(O₂, i, j, :, :)')
+    hmOXY = heatmap!(times / days, z, O₂_slice, colormap=:turbo, nan_color=LAND_COLOR)
     contour!(times / days, z, O₂_slice; levels=[67], color=:white,
              linewidth=4, linestyle=:dot)
     Colorbar(fig[1, 4], hmOXY)
 
     axOXY_rel = Axis(fig[1, 5]; title="O₂ saturation [%]", axis_kwargs...)
-    O₂_sat_slice = get_interior(O₂_sat, i, j, :, :)'
-    hmOXY_rel = heatmap!(times / days, z, O₂_sat_slice, colormap=:gist_stern)
+    O₂_sat_slice = bottom_to_nan(get_interior(O₂_sat, i, j, :, :)')
+    hmOXY_rel = heatmap!(times / days, z, O₂_sat_slice, colormap=:gist_stern, nan_color=LAND_COLOR)
     contour!(times / days, z, O₂_sat_slice; levels=[100], color=:white,
              linewidth=4, linestyle=:dot)
     Colorbar(fig[1, 6], hmOXY_rel)
 
     axPHY = Axis(fig[2, 1]; title="PHY [μM N]", axis_kwargs...)
-    hmPHY = heatmap!(times / days, z, get_interior(PHY, i, j, :, :)',
-                     colormap=Reverse(:cubehelix))
+    hmPHY = heatmap!(times / days, z, bottom_to_nan(get_interior(PHY, i, j, :, :)'),
+                     colormap=Reverse(:cubehelix), nan_color=LAND_COLOR)
     Colorbar(fig[2, 2], hmPHY)
 
     axHET = Axis(fig[2, 3]; title="HET [μM N]", axis_kwargs...)
-    hmHET = heatmap!(times / days, z, get_interior(HET, i, j, :, :)',
-                     colormap=Reverse(:afmhot))
+    hmHET = heatmap!(times / days, z, bottom_to_nan(get_interior(HET, i, j, :, :)'),
+                     colormap=Reverse(:afmhot), nan_color=LAND_COLOR)
     Colorbar(fig[2, 4], hmHET)
 
     axT = Axis(fig[2, 5]; title="T [°C]", axis_kwargs...)
-    hmT = heatmap!(times / days, z, get_interior(T, i, j, :, :)',
-                   colormap=Reverse(:RdYlBu))
+    hmT = heatmap!(times / days, z, bottom_to_nan(get_interior(T, i, j, :, :)'),
+                   colormap=Reverse(:RdYlBu), nan_color=LAND_COLOR)
     Colorbar(fig[2, 6], hmT)
 
     axDOM = Axis(fig[3, 1]; title="DOM [μM N]", axis_kwargs...)
-    hmDOM = heatmap!(times / days, z, get_interior(DOM, i, j, :, :)',
-                     colormap=Reverse(:CMRmap))
+    hmDOM = heatmap!(times / days, z, bottom_to_nan(get_interior(DOM, i, j, :, :)'),
+                     colormap=Reverse(:CMRmap), nan_color=LAND_COLOR)
     Colorbar(fig[3, 2], hmDOM)
 
     axPOM = Axis(fig[3, 3]; title="POM [μM N]", axis_kwargs...)
-    hmPOM = heatmap!(times / days, z, get_interior(POM, i, j, :, :)',
-                     colormap=Reverse(:greenbrownterrain))
+    hmPOM = heatmap!(times / days, z, bottom_to_nan(get_interior(POM, i, j, :, :)'),
+                     colormap=Reverse(:greenbrownterrain), nan_color=LAND_COLOR)
     Colorbar(fig[3, 4], hmPOM)
 
     axS = Axis(fig[3, 5]; title="S [psu]", axis_kwargs...)
-    hmS = heatmap!(times / days, z, get_interior(S, i, j, :, :)',
-                   colormap=:viridis)
+    hmS = heatmap!(times / days, z, bottom_to_nan(get_interior(S, i, j, :, :)'),
+                   colormap=:viridis, nan_color=LAND_COLOR)
     Colorbar(fig[3, 6], hmS)
 
     save(joinpath(folder, "ztime_$(i)_$(j).png"), fig)
     @info "Saved ztime_$(i)_$(j) plot in $folder"
+end
+
+# Depth–time slices of the Ci fields at a single horizontal point, mirroring
+# `plot_ztime`. Dissolved (`Ci_float`), particulate (`Ci_part`) and total
+# (`Ci_tot`) carbon are derived from the stored Ci components.
+function plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, i, j, times, z, folder;
+                       plot_config=nothing)
+    fig = Figure(size=(1500, 1000), fontsize=20)
+
+    axis_kwargs = (
+        xlabel = "Time (days)",
+        ylabel = "z (m)",
+        xticks = (0:50:times[end]),
+        xtickformat = "{:.0f}",
+    )
+
+    Ci_free_slice = bottom_to_nan(get_interior(Ci_free, i, j, :, :)')
+    Ci_DOM_slice  = bottom_to_nan(get_interior(Ci_DOM, i, j, :, :)')
+    Ci_PHY_slice  = bottom_to_nan(get_interior(Ci_PHY, i, j, :, :)')
+    Ci_HET_slice  = bottom_to_nan(get_interior(Ci_HET, i, j, :, :)')
+    Ci_POM_slice  = bottom_to_nan(get_interior(Ci_POM, i, j, :, :)')
+    Ci_float_slice = Ci_free_slice .+ Ci_DOM_slice
+    Ci_part_slice  = Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
+    Ci_tot_slice   = Ci_float_slice .+ Ci_part_slice
+
+    panels = [
+        (:Ci_free, Ci_free_slice),
+        (:Ci_DOM, Ci_DOM_slice),
+        (:Ci_PHY, Ci_PHY_slice),
+        (:Ci_HET, Ci_HET_slice),
+        (:Ci_POM, Ci_POM_slice),
+        (:Ci_float, Ci_float_slice),
+        (:Ci_part, Ci_part_slice),
+        (:Ci_tot, Ci_tot_slice),
+    ]
+
+    for (panel, (name, data)) in enumerate(panels)
+        row    = div(panel - 1, 3) + 1
+        column = mod(panel - 1, 3) + 1
+        config = isnothing(plot_config) ? nothing : plot_config[name]
+        title_str = isnothing(config) ? "$name [mg/m³]" : config.label
+        ax = Axis(fig[row, 2column - 1]; title=title_str, axis_kwargs...)
+        hm = if isnothing(config)
+            heatmap!(times / days, z, data, colormap=:turbo, nan_color=LAND_COLOR)
+        else
+            heatmap!(times / days, z, data, colormap=config.colormap,
+                     colorrange=config.colorrange, nan_color=LAND_COLOR)
+        end
+        Colorbar(fig[row, 2column], hm)
+    end
+
+    save(joinpath(folder, "ztime_Ci_$(i)_$(j).png"), fig)
+    @info "Saved ztime_Ci_$(i)_$(j) plot in $folder"
 end
 
 # ----------------------------------------------------------
@@ -199,21 +283,15 @@ function plot_param_transect(Par_transect_slice, title_str, depth, transect, fol
                title="$title_str transect for day: $day_index",
                yreversed=false)
 
-    data_plot = copy(Par_transect_slice)
-    nan_mask  = isnan.(data_plot)
+    data_plot = Float64.(Par_transect_slice)
+    if landmask !== nothing && size(landmask) == size(data_plot)
+        data_plot[landmask] .= NaN
+    end
+    land_mask = isnan.(data_plot)
 
-    if any(.!nan_mask)
-        valid_data = data_plot[.!nan_mask]
-        vmin, vmax = extrema(valid_data)
-
-        cr = isnothing(colorrange) ? (vmin, vmax) : colorrange
-        # Land cells stay NaN (drawn with `nan_color`); water cells at or below the
-        # scale minimum drop under the range so `lowclip` paints them `ZERO_COLOR`.
-        cmin = first(cr)
-        sentinel = cmin - (abs(cmin) + one(cmin))
-        @. data_plot = ifelse(isnan(data_plot), NaN,
-                              ifelse(data_plot <= cmin, sentinel, data_plot))
-
+    if any(.!land_mask)
+        cr = tracer_colorrange(data_plot, colorrange)
+        mark_water_zeros!(data_plot, cr[1])
         hm = heatmap!(ax, dist, depth, data_plot;
                       colorrange=cr,
                       colormap=colormap,
@@ -221,24 +299,22 @@ function plot_param_transect(Par_transect_slice, title_str, depth, transect, fol
                       nan_color=LAND_COLOR,
                       lowclip=ZERO_COLOR)
     else
-        hm = heatmap!(ax, dist, depth, fill(NaN, size(data_plot));
+        data_plot .= 0.0
+        hm = heatmap!(ax, dist, depth, data_plot;
                       colorrange=(0.0, 1.0),
-                      colormap=colormap,
-                      interpolate=false,
-                      nan_color=LAND_COLOR)
+                      colormap=[LAND_COLOR],
+                      interpolate=false)
     end
 
     if whiteline != 0.0
-        contour_data = copy(Par_transect_slice)
-        if any(nan_mask)
-            contour_data[nan_mask] .= whiteline + 1000.0
-        end
+        contour_data = Float64.(Par_transect_slice)
+        contour_data[land_mask] .= whiteline + 1000.0
         contour!(ax, dist, depth, contour_data;
                  levels=[whiteline], color=:white,
                  linewidth=4, linestyle=:dot)
     end
 
-    if any(.!nan_mask)
+    if any(.!land_mask)
         Colorbar(fig[1, 2], hm, label=title_str, width=25)
     end
 
@@ -248,7 +324,7 @@ function plot_param_transect(Par_transect_slice, title_str, depth, transect, fol
     save(filename, fig, px_per_unit=2)
 
     @info "Saved plot to $filename"
-    println("NaN pixels $(sum(nan_mask)) of $(length(nan_mask))")
+    println("Land pixels $(sum(land_mask)) of $(length(land_mask))")
 
     return fig
 end
@@ -296,100 +372,8 @@ function plot_bottom_depth_map!(fig, pos, bottom_z::AbstractMatrix{<:Integer}, z
 end
 
 # ----------------------------------------------------------
-# Bottom_z, transect, pressure, oxygen saturation
+# Pressure, oxygen saturation
 # ----------------------------------------------------------
-
-function compute_transect(bottom_z, Nz)
-    transect = Vector{Tuple{Int,Int,Int,Int}}()
-    num   = 1
-    lier  = 0
-    drammen = 0
-    oslo  = 1
-
-    if drammen == 1
-        println("Computing transect for Drammen fjord...")
-        for j in 1:66
-            max_depth_index = Nz
-            for i in 1:17
-                if max_depth_index < bottom_z[i+1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i+1, j]
-            end
-        end
-    end
-
-    if lier == 1
-        println("Computing transect for Lier bay fjord...")
-        for j in 1:14
-            max_depth_index = Nz
-            for i in 1:11
-                if max_depth_index < bottom_z[i+1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i+1, j]
-            end
-        end
-    end
-
-    if oslo == 1
-        println("Computing transect for Oslo fjord...")
-        
-        for j in 1:25 #62 #71
-            max_depth_index = 18 #16 #12
-            for i in 38:-1:1 #27:-1:14
-                if max_depth_index < bottom_z[i-1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i-1, j]
-            end
-        end
-        for j in 25:35 #62 #71
-            max_depth_index = 18 #16 #12
-            for i in 30:-1:1 #27:-1:14
-                if max_depth_index < bottom_z[i-1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i-1, j]
-            end
-        end
-        
-        for j in 36:100 #62 #71
-            max_depth_index = 18 #16 #12
-            for i in 38:-1:1 #27:-1:14
-                if max_depth_index < bottom_z[i-1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i-1, j]
-            end
-        end
-
-        for j in 100:-1:40 #71:-1:34
-            max_depth_index = 18
-            for i in 38:1:50 #27:44
-                if max_depth_index < bottom_z[i+1, j]
-                    push!(transect, (num, i, j, max_depth_index))
-                    num += 1
-                    break
-                end
-                max_depth_index = bottom_z[i+1, j]
-            end
-        end
-    end
-
-    println("✅ Total transect points found: ", length(transect))
-    return transect
-end
 
 function compute_pressure_from_depth(T, depth, Nz)
     Pressure = similar(T[:, :, :, 1])
@@ -439,12 +423,12 @@ function compute_oxygen_saturation_fields(T, S, Pressure, O₂)
     return O₂_sat_val, O₂_sat
 end
 
-function compute_bottom_index_from_O2(O₂, Nz)
-    bottom_z = ones(Int, size(O₂, 1), size(O₂, 2))
-    for i = 1:size(O₂, 1)
-        for j = 1:size(O₂, 2)
-            for k = 1:size(O₂, 3)
-                if O₂[i, j, k, 1] != 0
+function compute_bottom_index_from_tracer(tracer, Nz)
+    bottom_z = ones(Int, size(tracer, 1), size(tracer, 2))
+    for i = 1:size(tracer, 1)
+        for j = 1:size(tracer, 2)
+            for k = 1:size(tracer, 3)
+                if tracer[i, j, k, 1] != 0
                     bottom_z[i, j] = k
                     break
                 end
@@ -456,6 +440,8 @@ function compute_bottom_index_from_O2(O₂, Nz)
     end
     return bottom_z
 end
+
+compute_bottom_index_from_O2(O₂, Nz) = compute_bottom_index_from_tracer(O₂, Nz)
 
 # ----------------------------------------------------------
 # Vertical transect slice
@@ -492,7 +478,8 @@ function make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon
                  for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
     depth_map = abs.(depth_map)
 
-    hm = heatmap!(ax_depth, real_lon, real_lat, depth_map; colormap=Reverse(:oslo25))
+    hm = heatmap!(ax_depth, real_lon, real_lat, depth_map; colormap=Reverse(:oslo25),
+                  nan_color=LAND_COLOR)
     Colorbar(fig_depth_map[1, 2], hm, label="Depth (m)")
 
     CairoMakie.lines!(ax_depth, lon_vals, lat_vals;
@@ -511,7 +498,7 @@ end
 
 function plot_tracer_subplot_map!(fig, pos, data, title_str, longitudes, latitudes;
                                   colorrange=(0, 1), colormap=:viridis, whiteline=1.0,
-                                  land_color=LAND_COLOR, zero_color=ZERO_COLOR)
+                                  landmask=nothing)
     ni, nj = size(data)
     # Re-interpolate coordinate ranges when data dimensions differ (staggered u/v grids)
     if length(longitudes) != ni
@@ -526,22 +513,23 @@ function plot_tracer_subplot_map!(fig, pos, data, title_str, longitudes, latitud
               width=width, height=height,
               xlabel="Longitude (°E)", ylabel="Latitude (°N)")
 
-    # Land cells arrive as NaN (drawn with `nan_color`); push water cells at or below
-    # the scale minimum under the range so `lowclip` paints them `zero_color`.
-    plotdata = Float64.(data)
-    if colorrange !== nothing
-        cmin = first(colorrange)
-        sentinel = cmin - (abs(cmin) + one(cmin))
-        @. plotdata = ifelse(isnan(plotdata), NaN,
-                             ifelse(plotdata <= cmin, sentinel, plotdata))
+    field = Float64.(data)
+    if landmask !== nothing && size(landmask) == size(field)
+        field[landmask] .= NaN
     end
+    cr = tracer_colorrange(field, colorrange)
+    mark_water_zeros!(field, cr[1])
 
-    hm = heatmap!(ax, longitudes, latitudes, plotdata;
-                  colorrange=colorrange, colormap=colormap,
-                  nan_color=land_color, lowclip=zero_color)
+    hm = heatmap!(ax, longitudes, latitudes, field;
+                  colorrange=cr, colormap=colormap,
+                  nan_color=LAND_COLOR, lowclip=ZERO_COLOR)
 
     if whiteline != 0.0
-        contour!(ax, longitudes, latitudes, data;
+        contour_data = Float64.(data)
+        if landmask !== nothing && size(landmask) == size(contour_data)
+            contour_data[landmask] .= whiteline + 1000.0
+        end
+        contour!(ax, longitudes, latitudes, contour_data;
                  levels=[whiteline], color=:white,
                  linewidth=4, linestyle=:dot)
     end
@@ -552,7 +540,7 @@ end
 # Bottom slices for all tracers at one day
 # ----------------------------------------------------------
 
-function bottom_slices_at_day(T, S, O₂, P, HET, O₂_sat, DOM, POM, NUT, bottom_z, day_index, water_mask=nothing)
+function bottom_slices_at_day(T, S, O₂, P, HET, O₂_sat, DOM, POM, NUT, bottom_z, day_index)
     nx, ny, _, _ = size(O₂)
 
     T_slice_bot      = Array{Float64}(undef, nx, ny)
@@ -567,43 +555,15 @@ function bottom_slices_at_day(T, S, O₂, P, HET, O₂_sat, DOM, POM, NUT, botto
 
     for i in 1:nx, j in 1:ny
         z = bottom_z[i, j]
-        # Dry columns (no water anywhere) become NaN so land stays distinct from a
-        # water cell whose bottom concentration is genuinely zero.
-        dry = water_mask === nothing ? false : !any(@view water_mask[i, j, :])
-        if dry
-            T_slice_bot[i, j]      = NaN
-            S_slice_bot[i, j]      = NaN
-            O₂_slice_bot[i, j]     = NaN
-            P_slice_bot[i, j]      = NaN
-            HET_slice_bot[i, j]    = NaN
-            O₂_sat_slice_bot[i, j] = NaN
-            DOM_slice_bot[i, j]    = NaN
-            POM_slice_bot[i, j]    = NaN
-            NUT_slice_bot[i, j]    = NaN
-        else
-            T_slice_bot[i, j]      = Float64(T[i, j, z, day_index])
-            S_slice_bot[i, j]      = Float64(S[i, j, z, day_index])
-            O₂_slice_bot[i, j]     = Float64(O₂[i, j, z, day_index])
-            P_slice_bot[i, j]      = Float64(P[i, j, z, day_index])
-            HET_slice_bot[i, j]    = Float64(HET[i, j, z, day_index])
-            O₂_sat_slice_bot[i, j] = Float64(O₂_sat[i, j, z, day_index])
-            DOM_slice_bot[i, j]    = Float64(DOM[i, j, z, day_index])
-            POM_slice_bot[i, j]    = Float64(POM[i, j, z, day_index])
-            NUT_slice_bot[i, j]    = Float64(NUT[i, j, z, day_index])
-        end
-    end
-
-    # Legacy fallback (no water mask): a zero bottom value marks land, per tracer.
-    if water_mask === nothing
-        @. T_slice_bot      = ifelse(T_slice_bot == 0, NaN, T_slice_bot)
-        @. S_slice_bot      = ifelse(S_slice_bot == 0, NaN, S_slice_bot)
-        @. O₂_slice_bot     = ifelse(O₂_slice_bot == 0, NaN, O₂_slice_bot)
-        @. P_slice_bot      = ifelse(P_slice_bot == 0, NaN, P_slice_bot)
-        @. HET_slice_bot    = ifelse(HET_slice_bot == 0, NaN, HET_slice_bot)
-        @. O₂_sat_slice_bot = ifelse(O₂_sat_slice_bot == 0, NaN, O₂_sat_slice_bot)
-        @. DOM_slice_bot    = ifelse(DOM_slice_bot == 0, NaN, DOM_slice_bot)
-        @. POM_slice_bot    = ifelse(POM_slice_bot == 0, NaN, POM_slice_bot)
-        @. NUT_slice_bot    = ifelse(NUT_slice_bot == 0, NaN, NUT_slice_bot)
+        T_slice_bot[i, j]      = Float64(T[i, j, z, day_index])
+        S_slice_bot[i, j]      = Float64(S[i, j, z, day_index])
+        O₂_slice_bot[i, j]     = Float64(O₂[i, j, z, day_index])
+        P_slice_bot[i, j]      = Float64(P[i, j, z, day_index])
+        HET_slice_bot[i, j]    = Float64(HET[i, j, z, day_index])
+        O₂_sat_slice_bot[i, j] = Float64(O₂_sat[i, j, z, day_index])
+        DOM_slice_bot[i, j]    = Float64(DOM[i, j, z, day_index])
+        POM_slice_bot[i, j]    = Float64(POM[i, j, z, day_index])
+        NUT_slice_bot[i, j]    = Float64(NUT[i, j, z, day_index])
     end
 
     return T_slice_bot, S_slice_bot, O₂_slice_bot,
@@ -611,48 +571,51 @@ function bottom_slices_at_day(T, S, O₂, P, HET, O₂_sat, DOM, POM, NUT, botto
            DOM_slice_bot, POM_slice_bot, NUT_slice_bot
 end
 
+# Bottom-layer horizontal slice of a single variable, using the same `bottom_z`
+# index map as `bottom_slices_at_day`.
+function bottom_slice_at_day(variable, bottom_z, day_index)
+    nx, ny = size(bottom_z)
+    slice = Array{Float64}(undef, nx, ny)
+    for i in 1:nx, j in 1:ny
+        slice[i, j] = Float64(variable[i, j, bottom_z[i, j], day_index])
+    end
+    return slice
+end
+
 # ----------------------------------------------------------
 # Movies: horizontal and bottom
 # ----------------------------------------------------------
 
-# A cell is dry land if the tracer stays exactly zero across every frame; a water
-# cell is nonzero at least once over the record. `get_slice(n)` returns frame n.
-function static_land_mask(get_slice, Nt)
-    mask = get_slice(1) .== 0
-    for n in 2:Nt
-        mask .&= (get_slice(n) .== 0)
-    end
-    return mask
-end
-
-# Land cells become NaN (drawn with `nan_color`); water cells at or below the scale
-# minimum drop under the range so `lowclip` paints them the zero color.
-function mark_land_and_zero!(slice, land_mask, colorrange)
-    cmin = first(colorrange)
-    sentinel = cmin - (abs(cmin) + one(cmin))
-    @inbounds for idx in eachindex(slice)
-        slice[idx] = ifelse(land_mask[idx], NaN,
-                     ifelse(slice[idx] <= cmin, sentinel, slice[idx]))
-    end
-    return slice
+function movie_output_path(folder, filename)
+    movie_folder = joinpath(folder, "movie")
+    mkpath(movie_folder)
+    return joinpath(movie_folder, filename)
 end
 
 function record_horizontal_tracer(tracer, times, folder, name, label,
                                   longitudes, latitudes;
                                   colorrange=(-1, 30), colormap=:magma,
-                                  iz=10, speed=3.0) # speed in model days per second
+                                  iz=10, speed=3.0, water_mask=nothing) # speed in model days per second
     dt_days = (times[2] - times[1]) / 86400.0  # snapshot interval in days
     framerate = max(1, round(Int, speed / dt_days))
     Nt = length(times)
-
-    get_slice(n) =
-        tracer isa FieldTimeSeries ? Float64.(interior(tracer[n], :, :, iz)) :
-        tracer isa AbstractArray   ? Float64.(tracer[:, :, iz, n]) :
-        error("Unsupported tracer type: $(typeof(tracer))")
-    land_mask = static_land_mask(get_slice, Nt)
-
+    landmask = water_mask === nothing ? nothing : .!view(water_mask, :, :, iz)
+    lower = colorrange === nothing ? 0.0 : colorrange[1]
     iter = Observable(1)
-    Ti = @lift mark_land_and_zero!(get_slice($iter), land_mask, colorrange)
+    Ti = @lift begin
+        if tracer isa AbstractArray
+            Ti = Float64.(tracer[:, :, iz, $iter])
+        elseif tracer isa FieldTimeSeries
+            Ti = Float64.(interior(tracer[$iter], :, :, iz))
+        else
+            error("Unsupported tracer type: $(typeof(tracer))")
+        end
+        if landmask !== nothing && size(landmask) == size(Ti)
+            Ti[landmask] .= NaN
+        end
+        mark_water_zeros!(Ti, lower)
+        Ti
+    end
     title = @lift "$label at $(prettydays(times[$iter]))"
 
     width, height = map_axis_size(longitudes, latitudes; longest=600)
@@ -665,7 +628,7 @@ function record_horizontal_tracer(tracer, times, folder, name, label,
     Colorbar(fig[0, 1], hm, vertical=false)
     resize_to_layout!(fig)
 
-    record(fig, joinpath(folder, "movie_$(name)_iz_$iz.gif"), 1:Nt,
+    record(fig, movie_output_path(folder, "movie_$(name)_iz_$iz.gif"), 1:Nt,
            framerate=framerate) do i
         iter[] = i
     end
@@ -702,7 +665,15 @@ function record_bottom_tracer(variable, var_name, Nz, times, folder,
     isnothing(land_mask) && (land_mask = static_land_mask(bottom_slice, Nt))
 
     iter = Observable(1)
-    f = @lift mark_land_and_zero!(bottom_slice($iter), land_mask, colorrange)
+    f = @lift begin
+        x = [Float64(variable[i, j, bottom_z[i, j], $iter])
+             for i in 1:size(variable, 1), j in 1:size(variable, 2)]
+        if landmask !== nothing && size(landmask) == size(x)
+            x[landmask] .= NaN
+        end
+        mark_water_zeros!(x, lower)
+        x
+    end
 
     title = @lift "bottom $label at " * prettydays(times[$iter])
     # `figsize` only sets the starting size: the figure is fitted to the map's true proportions.
@@ -716,7 +687,8 @@ function record_bottom_tracer(variable, var_name, Nz, times, folder,
     Colorbar(fig[0, 1], hm, vertical=false, label=label)
     resize_to_layout!(fig)
 
-    record(fig, joinpath(folder, "movie_$(var_name).gif"), 1:Nt,
+    Nt = length(times)
+    record(fig, movie_output_path(folder, "movie_$(var_name).gif"), 1:Nt,
            framerate=framerate) do i
         iter[] = i
     end
@@ -750,7 +722,7 @@ end
 
 function plot_six_animations_365_days(tracers, times_seconds, folder, labels, longitudes, latitudes;
                                       colorranges, colormaps, iz, framerate=1,
-                                      figsize=(1800, 1200), fontsize=24)
+                                      figsize=(1800, 1200), fontsize=24, water_mask=nothing)
     day_indices = get_365_days_indices(times_seconds, 365)
     Nt          = length(day_indices)
 
@@ -759,20 +731,12 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
 
     times_days = times_seconds ./ (24 * 3600)
 
+    landmask = water_mask === nothing ? nothing : .!view(water_mask, :, :, iz)
+
     fig = Figure(size=figsize, fontsize=fontsize)
     map_width, map_height = map_axis_size(longitudes, latitudes; longest=500)
     axes_vec     = Any[]
     heatmaps_vec = Any[]
-
-    # Static land mask per tracer over the selected frames: a cell is land only if it
-    # stays exactly zero in every frame, keeping it distinct from zero-value water.
-    land_masks = Any[]
-    for i in 1:6
-        tracer_data = tracers[i]
-        ndims(tracer_data) == 4 || error("Expected 4D array, got $(ndims(tracer_data))D")
-        get_slice(n) = Float64.(tracer_data[:, :, iz, day_indices[n]])
-        push!(land_masks, static_land_mask(get_slice, Nt))
-    end
 
     for i in 1:6
         row = ((i - 1) ÷ 3) + 1
@@ -784,11 +748,21 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
                   ylabel=(col == 1 ? "Latitude (°N)" : ""),
                   title=labels[i])
 
+        lower = colorranges[i] === nothing ? 0.0 : colorranges[i][1]
         Ti = @lift begin
             tracer_data = tracers[i]
             frame_idx   = day_indices[$day_iter]
-            Ti_val = Float64.(tracer_data[:, :, iz, frame_idx])
-            mark_land_and_zero!(Ti_val, land_masks[i], colorranges[i])
+            if ndims(tracer_data) == 4
+                Ti_val = tracer_data[:, :, iz, frame_idx]
+            else
+                error("Expected 4D array, got $(ndims(tracer_data))D")
+            end
+            Ti_val = Float64.(Ti_val)
+            if landmask !== nothing && size(landmask) == size(Ti_val)
+                Ti_val[landmask] .= NaN
+            end
+            mark_water_zeros!(Ti_val, lower)
+            Ti_val
         end
 
         hm = heatmap!(ax, longitudes, latitudes, Ti,
@@ -811,7 +785,7 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
     colgap!(fig.layout, 10)
     resize_to_layout!(fig)
 
-    output_file = joinpath(folder, "six_animations_365days_iz_$iz.gif")
+    output_file = movie_output_path(folder, "six_animations_365days_iz_$iz.gif")
     @info "Starting 365-day animation recording with $Nt frames..."
     @info "Output file: $output_file"
     @info "Frame rate: $framerate fps"
@@ -830,7 +804,7 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
     return fig
 end
 
-function prepare_six_animations(; tracers, times, folder, real_lon, real_lat, Nz)
+function prepare_six_animations(; tracers, times, folder, real_lon, real_lat, Nz, water_mask=nothing)
     labels = ["NUT [μM N]", "O₂ [μM N]", "PHY [μM N]",
               "HET [μM N]", "POM [μM N]", "DOM [μM N]"]
 
@@ -862,7 +836,7 @@ function prepare_six_animations(; tracers, times, folder, real_lon, real_lat, Nz
                                          real_lon, real_lat;
                                          colorranges=colorranges,
                                          colormaps=colormaps,
-                                         iz=Nz, framerate=1)
+                                         iz=Nz, framerate=1, water_mask=water_mask)
     else
         @info "Only <365 days available. Implement daily version if needed."
         # You can re-hook your older plot_six_animations_daily here if needed.
