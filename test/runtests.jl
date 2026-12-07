@@ -3,6 +3,7 @@ using Oceananigans
 using Oceananigans.Architectures: on_architecture
 using CUDA
 
+const OXYDEP_CI = true
 include(joinpath(@__DIR__, "..", "src", "Oxydep.jl"))
 using .OXYDEPModel: OXYDEP
 

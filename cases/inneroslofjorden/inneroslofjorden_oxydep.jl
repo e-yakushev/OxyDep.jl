@@ -36,7 +36,8 @@ using OceanBioME: ScaleNegativeTracers
 using Oceananigans.BoundaryConditions: FieldBoundaryConditions
 
 include(joinpath(@__DIR__, "inneroslofjorden.jl"))
-# This case needs the Ci carbon tracers: set `const Ci_ = true` in src/Oxydep.jl.
+# This case needs the Ci carbon tracers, which OXYDEP_CI switches on in src/Oxydep.jl.
+const OXYDEP_CI = true
 if !isdefined(@__MODULE__, :OXYDEPModel)
     include(joinpath(@__DIR__, "..", "..", "src", "Oxydep.jl"))
 end
