@@ -7,13 +7,14 @@ using Oceananigans.Units
 using Oceananigans.Utils: maybe_int
 using CairoMakie
 using Statistics
+using FjordSim: Grids, Regridding, fjord_data_root
 
 # Put the helper code in a separate file:
-include("plot_nc_stuff_iof_fine.jl")
+include("plot_nc_stuff.jl")
 using .plot_nc_stuff
 import .plot_nc_stuff: prettydays, replace_zeros_with_NaN!, get_interior,
        plot_ztime, plot_param_transect, plot_bottom_depth_map!,
-       compute_transect, compute_pressure_from_depth,
+       compute_pressure_from_depth,
        compute_oxygen_saturation_fields, compute_bottom_index_from_O2,
        vert_transect_slice, make_bottom_depth_and_transect_figure,
        plot_tracer_subplot_map!, bottom_slices_at_day, oxygen_saturation,
@@ -24,7 +25,18 @@ import .plot_nc_stuff: prettydays, replace_zeros_with_NaN!, get_interior,
 # ===================== MAIN CODE STARTS HERE =====================
 base_dir = dirname(@__DIR__)
 folder = joinpath(homedir(), "FjordSim_results", "aniva_oxydep")
-filename = joinpath(folder, "snapshots_ocean_20261106T204640.nc")   
+# The snapshot file to plot: the first command-line argument (a name in `folder` or a path),
+# otherwise the newest `s*.nc` file in `folder`.
+#   julia plot_nc_aniva.jl [snapshots_ocean_<tag>.nc]
+snapshot_files = filter(name -> startswith(name, "s") && endswith(name, ".nc"), readdir(folder))
+isempty(snapshot_files) && error("No s*.nc file in $folder")
+filename = if isempty(ARGS)
+    joinpath(folder, snapshot_files[argmax([mtime(joinpath(folder, name)) for name in snapshot_files])])
+else
+    isfile(ARGS[1]) ? abspath(ARGS[1]) : joinpath(folder, ARGS[1])
+end
+isfile(filename) || error("$filename does not exist; available in $folder: $(join(snapshot_files, ", "))")
+@info "Plotting $filename"
 #folder = joinpath(base_dir, "data", "output", "inner_oslofjord_fine")
 #filename = joinpath(folder, "snapshots_ocean_fine")
 
@@ -190,23 +202,28 @@ end
 ##########################################
 ##########################################
 # ------------------ Coordinates for plotting ------------------
-# Drammenfjord: lon 10.23–10.45, lat 59.585–59.755
-#oslo_fjord_lon_min = 10.23
-#oslo_fjord_lon_max = 10.45
-#oslo_fjord_lat_min = 59.585
-#oslo_fjord_lat_max = 59.755
-
-# Inner Oslofjord: lon 10.46, 10.79, lat 59.64, 59.92
-oslo_fjord_lon_min = 141
-oslo_fjord_lon_max = 145
-oslo_fjord_lat_min = 44
-oslo_fjord_lat_max = 48
-
-# Use actual data dimensions (may differ from grid coordinate variables due to staggering)
 data_Nx = size(T, 1)
 data_Ny = size(T, 2)
-real_lon = range(oslo_fjord_lon_min, oslo_fjord_lon_max, length=data_Nx)
-real_lat = range(oslo_fjord_lat_min, oslo_fjord_lat_max, length=data_Ny)
+real_lon = ds["λ_caa"][:]
+real_lat = ds["φ_aca"][:]
+
+bathymetry_file = joinpath(fjord_data_root("aniva"), "bathymetry_aniva.nc")
+NCDataset(bathymetry_file) do bathymetry
+    for (snapshot_name, bathymetry_name) in (("λ_caa", "lon"), ("φ_aca", "lat"), ("z_aaf", "z_faces"))
+        isapprox(ds[snapshot_name][:], bathymetry[bathymetry_name][:]; rtol=4eps(Float32)) ||
+            error("Snapshot $snapshot_name does not match $bathymetry_name in $bathymetry_file")
+    end
+end
+grid = Grids.ImmersedBoundaryGrid(bathymetry_file, CPU(), (1, 1, 1), Float32)
+surface_water, wet_levels = Regridding.column_wet_levels(grid)
+bottom_z = min.(Nz, Nz .- wet_levels .+ 1)
+water_mask = falses(data_Nx, data_Ny, Nz)
+for i in 1:data_Nx, j in 1:data_Ny
+    if surface_water[i, j]
+        water_mask[i, j, bottom_z[i, j]:Nz] .= true
+    end
+end
+land_mask = .!surface_water
 
 ##########################################
 ##########################################
@@ -231,14 +248,21 @@ real_lat = range(oslo_fjord_lat_min, oslo_fjord_lat_max, length=data_Ny)
 
     record_bottom_tracer(O₂, "O2_bottom", Nz, times, folder,
                         real_lon, real_lat;
-                        colorrange=(-1, 350), colormap=PLOT[:O2].colormap, figsize=(400, 550), speed=animation_speed)
+                        colorrange=(-1, 350), colormap=PLOT[:O2].colormap, figsize=(400, 550),
+                        speed=animation_speed, bottom_z, land_mask, label=PLOT[:O2].label)
 
-plot_ztime(NUT, O₂, O₂, P, HET, T, DOM, POM, S, 100, 100, times, depth, folder)
-plot_ztime(NUT, O₂, O₂, P, HET, T, DOM, POM, S, 100, 50, times, depth, folder)
-#plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 100, 100, times, depth, folder)
-
-
-
+if maps_animations_ && BGC_
+    for (variable, name, key) in (
+        (DOM, "DOM_bottom", :DOM), (POM, "POM_bottom", :POM),
+        (P, "PHY_bottom", :P), (NUT, "NUT_bottom", :NUT),
+        (S, "S_bottom", :S), (T, "T_bottom", :T),
+    )
+        record_bottom_tracer(variable, name, Nz, times, folder, real_lon, real_lat;
+                             colorrange=PLOT[key].colorrange, colormap=PLOT[key].colormap,
+                             figsize=(400, 550), speed=animation_speed,
+                             bottom_z, land_mask, label=PLOT[key].label)
+    end
+end
 
 ##########################################
 # - Maps and transects at selected dates -
@@ -247,6 +271,11 @@ bottom_layer   = Nz
 depth_indexes  = [Nz]
 fig_width      = 1000
 fig_height     = 1150
+
+Pressure = compute_pressure_from_depth(T, depth, Nz)
+O₂_sat_val, O₂_sat = compute_oxygen_saturation_fields(T, S, Pressure, O₂)
+println("O₂_sat_val stats — min: ", minimum(O₂_sat_val), ", max: ", maximum(O₂_sat_val))
+println("O₂_sat % stats — min: ", minimum(O₂_sat), ", max: ", maximum(O₂_sat))
 
 for plot_day in plot_dates
     day_index = plot_day * round(Int, length(times) / 365)
@@ -350,6 +379,7 @@ for plot_day in plot_dates
         plot_tracer_subplot_map!(fig, (3, 5), NUT_slice,     PLOT[:NUT].label,    real_lon, real_lat;
                                  colorrange=PLOT[:NUT].colorrange, colormap=PLOT[:NUT].colormap, whiteline=PLOT[:NUT].whiteline)
 
+        resize_to_layout!(fig)
         save(joinpath(folder, "map_iz_$(depth_index)_day_$(plot_day).png"), fig)
         @info "Saved: map_iz_$(depth_index)_day_$(plot_day).png"
 
@@ -376,6 +406,7 @@ for plot_day in plot_dates
              Ci_diss_slice = Ci_free_slice .+ Ci_DOM_slice
             plot_tracer_subplot_map!(fig2, (3, 5), Ci_diss_slice, PLOT[:Ci_float].label, real_lon, real_lat;
                                      colorrange=PLOT[:Ci_float].colorrange, colormap=PLOT[:Ci_float].colormap, whiteline=PLOT[:Ci_float].whiteline)
+            resize_to_layout!(fig2)
             save(joinpath(folder, "map2_iz_$(depth_index)_day_$(plot_day).png"), fig2)
             @info "Saved: map2_iz_$(depth_index)_day_$(plot_day).png"
         end
@@ -384,10 +415,10 @@ for plot_day in plot_dates
     # bottom maps for this day
     fig_b = Figure(size=(fig_width, fig_height))
 
-    #T_slice_bot, S_slice_bot, O₂_slice_bot,
-    #P_slice_bot, HET_slice_bot, O₂_sat_slice_bot,
-    #DOM_slice_bot, POM_slice_bot, NUT_slice_bot =
-     #   bottom_slices_at_day(T, S, O₂, P, HET, O₂_sat, DOM, POM, NUT, bottom_z, day_index)
+    T_slice_bot, S_slice_bot, O₂_slice_bot,
+    P_slice_bot, HET_slice_bot, O₂_sat_slice_bot,
+    DOM_slice_bot, POM_slice_bot, NUT_slice_bot =
+        bottom_slices_at_day(T, S, O₂, P, HET, O₂_sat, DOM, POM, NUT, bottom_z, day_index, water_mask)
 
     plot_tracer_subplot_map!(fig_b, (1, 1), T_slice_bot, PLOT[:T].label,      real_lon, real_lat;
                              colorrange=PLOT[:T].colorrange, colormap=PLOT[:T].colormap, whiteline=PLOT[:T].whiteline)
@@ -410,6 +441,7 @@ for plot_day in plot_dates
     plot_tracer_subplot_map!(fig_b, (3, 5), NUT_slice_bot, PLOT[:NUT].label,   real_lon, real_lat;
                              colorrange=PLOT[:NUT].colorrange, colormap=PLOT[:NUT].colormap, whiteline=PLOT[:NUT].whiteline)
 
+    resize_to_layout!(fig_b)
     save(joinpath(folder, "map_bottom_day_$(plot_day).png"), fig_b)
     @info "Saved: map_bottom_day_$(plot_day).png"
 end
@@ -426,56 +458,47 @@ end
 
 
 ##########################################
-# -----------Compute additional variables ------------------
-# oxygen saturation and bottom depth from O₂
-if BGC_
-    Pressure = compute_pressure_from_depth(T, depth, Nz)
-    O₂_sat_val, O₂_sat = compute_oxygen_saturation_fields(T, S, Pressure, O₂)
-    println("O₂_sat_val stats — min: ", minimum(O₂_sat_val), ", max: ", maximum(O₂_sat_val))
-    println("O₂_sat % stats — min: ", minimum(O₂_sat), ", max: ", maximum(O₂_sat))
+# The water mask and bottom indices come from the bathymetry above.
 
-    bottom_z = compute_bottom_index_from_O2(O₂, Nz)
-
-    # Build 3D water mask from bottom_z: water cells are k >= bottom_z[i,j]
-    water_mask = falses(data_Nx, data_Ny, Nz)
-    for i in 1:data_Nx, j in 1:data_Ny
-        bz = bottom_z[i, j]
-        # Only mark as water if the bottom cell actually has non-zero O₂
-        if O₂[i, j, bz, 1] != 0
-            water_mask[i, j, bz:Nz] .= true
-        end
-    end
-    n_water = sum(water_mask)
-    println("Water mask: $n_water water cells out of $(data_Nx * data_Ny * Nz) total")
-end
-
-# compute coordinated of the transect line (i, j) points along the 
-# deepest bottom, for each column in the horizontal plane
-transect = compute_transect(bottom_z, Nz)
-#transect = compute_transect(bottom_z)
-i_vals   = [t[2] for t in transect]
-j_vals   = [t[3] for t in transect]
+# North-to-south section along the requested meridian; land at either end is trimmed.
+transect_longitude = 142.5302243
+transect_north = 46.6978129
+transect_south = 46.03
+transect_i = argmin(abs.(real_lon .- transect_longitude))
+north_j = argmin(abs.(real_lat .- transect_north))
+south_j = argmin(abs.(real_lat .- transect_south))
+section_rows = collect(north_j:-1:south_j)
+wet_rows = filter(j -> surface_water[transect_i, j], section_rows)
+isempty(wet_rows) && error("The requested Aniva section has no wet cells")
+all(diff(wet_rows) .== -1) || error("Land interrupts the requested Aniva section")
+length(wet_rows) == length(section_rows) ||
+    @warn "Trimmed land cells at the ends of the Aniva section" requested=(transect_north, transect_south) wet=(real_lat[first(wet_rows)], real_lat[last(wet_rows)])
+@info "Aniva section on nearest grid meridian" longitude=real_lon[transect_i] latitudes=(real_lat[first(wet_rows)], real_lat[last(wet_rows)])
+i_vals = fill(transect_i, length(wet_rows))
+j_vals = wet_rows
 
 ##########################################
 # Bottom depth map
 fig_depth_map0 = Figure(size=(1200, 1000))
 plot_bottom_depth_map!(fig_depth_map0, (1, 1), bottom_z, depth;
                        title_str="Bottom depth (m)", use_abs=true,
-                       colormap=Reverse(:oslo25), whiteline=0.0)
+                       colormap=Reverse(:oslo25), whiteline=0.0, land_mask,
+                       longitudes=real_lon, latitudes=real_lat)
+resize_to_layout!(fig_depth_map0)
 save(joinpath(folder, "Bottom_depth_map.png"), fig_depth_map0)
 println("Saved: Bottom_depth_map.png")
 
 ##########################################
 # -- Bottom map with transect line -------
-make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon, real_lat, i_vals, j_vals)
+make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon, real_lat, i_vals, j_vals; land_mask)
 
 ##########################################
 # - Vertical-time plots of BGC variables -
-# Drammensfjord: 16, 22,; 10, 44 
-# Inner Oslofjord 20, 39, 9, 36,: 
-# Inner Oslofjord  ans 20, 39, 9, 36,: 
-plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 23, 62, times, depth, folder)
-plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 50, 67, times, depth, folder)
+for (i, j) in ((60, 60), (60, 5))
+    checkbounds(Bool, surface_water, i, j) && surface_water[i, j] ||
+        error("Aniva time-depth point ($i, $j) is outside the grid or on land")
+    plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, i, j, times, depth, folder)
+end
 
 ##########################################
 # AVERAGED VALUES OVER THE VOLUME
@@ -760,7 +783,8 @@ if maps_animations_
 
     record_bottom_tracer(O₂, "O2_bottom", Nz, times, folder,
                         real_lon, real_lat;
-                        colorrange=(-1, 350), colormap=PLOT[:O2].colormap, figsize=(400, 550), speed=animation_speed)
+                        colorrange=(-1, 350), colormap=PLOT[:O2].colormap, figsize=(400, 550),
+                        speed=animation_speed, bottom_z, land_mask, label=PLOT[:O2].label)
 end
 ##########################################
 #-------Six animation in 1 figure---------

@@ -48,11 +48,14 @@ struct OxyDepBoundaryDataConfig{C} <: AbstractBoundaryDataConfig
     open_edges::Vector{Symbol}
     architecture::Symbol
     parameters::Vector{String}
-    years::Vector{Int}
+    start_date::DateTime
+    stop_date::DateTime
 end
 
 BoundaryData.boundary_time_steps(config::OxyDepBoundaryDataConfig) =
     BoundaryData.boundary_time_steps(config.hydrophysics)
+BoundaryData.fetch_boundary_data(grid, config::OxyDepBoundaryDataConfig) =
+    BoundaryData.fetch_boundary_data(grid, config.hydrophysics)
 BoundaryData.boundary_source_grid(config::OxyDepBoundaryDataConfig, filepath) =
     BoundaryData.boundary_source_grid(config.hydrophysics, filepath)
 BoundaryData.boundary_source_slab(config::OxyDepBoundaryDataConfig, reader, step, name) =
@@ -64,7 +67,8 @@ BoundaryData.boundary_variable_names(config::OxyDepBoundaryDataConfig) = merge(
 
 function boundary_config(;
     data_root = fjord_data_root("inneroslofjorden"),
-    years = [2020],
+    start_date = DateTime(2020, 1, 1),
+    stop_date = DateTime(2021, 1, 1),
     open_edges = :south,
     architecture = :cpu,
     output_file = "boundaries_oxydep.nc",
@@ -79,7 +83,8 @@ function boundary_config(;
         parameters = [
             "temperature", "salinity", "u_eastward", "v_northward", "zeta", "ubar", "vbar",
         ],
-        years = years,
+        start_date = start_date,
+        stop_date = stop_date,
     )
     return OxyDepBoundaryDataConfig(
         hydrophysics,
@@ -91,7 +96,8 @@ function boundary_config(;
         hydrophysics.open_edges,
         hydrophysics.architecture,
         hydrophysics.parameters,
-        hydrophysics.years,
+        hydrophysics.start_date,
+        hydrophysics.stop_date,
     )
 end
 
@@ -174,9 +180,9 @@ function append_biogeochemistry!(filepath, edges, profiles)
     return filepath
 end
 
-function BoundaryData.regrid_boundary_data(grid, config::OxyDepBoundaryDataConfig; coverage = nothing)
+function BoundaryData.regrid_boundary_data(grid, config::OxyDepBoundaryDataConfig)
     profiles = load_profiles(config.biogeochemistry_directory)
-    result = BoundaryData.regrid_boundary_data(grid, config.hydrophysics; coverage)
+    result = BoundaryData.regrid_boundary_data(grid, config.hydrophysics)
     append_biogeochemistry!(result.output_file, Grids.open_edges(config), profiles)
     variables = [result.variables; [
         BoundaryData.boundary_variable_name(edge, tracer)
@@ -196,9 +202,7 @@ function main(; config = boundary_config(), overwrite = false)
     @info "Using local boundary inputs" bathymetry_file records = length(records)
     @warn "BGC profiles are held at their endpoint values beyond the CSV depth/day range; source units are unchanged"
     grid = ImmersedBoundaryGrid(bathymetry_file, CPU(), (7, 7, 7), Float32)
-    coverage = (DateTime(minimum(config.hydrophysics.years), 1, 1),
-                DateTime(maximum(config.hydrophysics.years) + 1, 1, 1))
-    result = BoundaryData.regrid_boundary_data(grid, config; coverage)
+    result = BoundaryData.regrid_boundary_data(grid, config)
     @info "Prepared hydrophysical and OxyDep boundaries" output_file variables = result.variables
     return result
 end

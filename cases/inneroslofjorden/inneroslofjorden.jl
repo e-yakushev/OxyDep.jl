@@ -108,7 +108,8 @@ function inneroslofjorden(;
             data_root         = data_root,
             output_file       = "rivers_nve.nc",
             plot_file         = "rivers_nve.png",
-            years             = [2020],
+            start_date        = DateTime(2020, 1, 1),
+            stop_date         = DateTime(2021, 1, 1),
             # Every mouth NVE has in this domain carrying 0.5 m³/s or more, sized by its own
             # REGINE catchment.
             minimum_discharge = 0.5,
@@ -130,7 +131,8 @@ function inneroslofjorden(;
             parameters       = [
                 "temperature", "salinity", "u_eastward", "v_northward", "zeta", "ubar", "vbar",
             ],
-            years            = [2020],
+            start_date       = DateTime(2020, 1, 1),
+            stop_date        = DateTime(2021, 1, 1),
         ),
         atmosphere_config = NORA3Config(
             data_root        = data_root,
@@ -139,7 +141,8 @@ function inneroslofjorden(;
             plot_file        = "atmosphere.png",
             resolution       = 0.02,
             padding          = 0.1,
-            years            = [2020],
+            start_date       = DateTime(2020, 1, 1),
+            stop_date        = DateTime(2021, 1, 1),
         ),
         # The mixing and advection of `examples/oslofjorden.jl`, with its grid-spacing-dependent
         # coefficients scaled from that setup's 193 m cell to this one's 293 m (`docs/setups.md`).
@@ -172,14 +175,15 @@ function inneroslofjorden(;
             # unbounded `Centered()`, so it names CATKE's `e`, and a setup adding tracers must name
             # those too.
             tracer_advection   = (
-                T = RiverMouthAdvection(interior = WENO(FT), width_cells = 3),
-                S = RiverMouthAdvection(interior = WENO(FT; bounds = (0, 40)), width_cells = 3),
+                T = RiverMouthAdvection(interior = WENO(FT), width_cells = 3, narrow_cells = false),
+                S = RiverMouthAdvection(interior = WENO(FT; bounds = (0, 40)), width_cells = 3, narrow_cells = false),
                 e = WENO(FT),
             ),
             momentum_advection = WENOVectorInvariant(FT),
             tracers            = (:T, :S),
             coriolis           = HydrostaticSphericalCoriolis(FT),
             sea_ice            = FreezingLimitedOceanTemperature(FT),
+            radiative_forcing  = nothing,
             free_surface       = SplitExplicitFreeSurfaceConfig(cfl = 0.7),
             extra_kwargs       = (;),
         ),
@@ -229,7 +233,7 @@ function inneroslofjorden(;
             # The whole of 2020, a leap year, so 366 days from midnight lands on midnight. The
             # prepare steps pad their time axes to reach both ends of this window.
             start_date         = DateTime(2020, 1, 1),
-            stop_time          = 366days,
+            stop_date          = DateTime(2021, 1, 1),
             loops              = 1,
             pickup             = false,
         ),

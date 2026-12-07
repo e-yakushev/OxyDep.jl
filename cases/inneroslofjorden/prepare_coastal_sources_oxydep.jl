@@ -28,7 +28,7 @@ All other missing dates are errors; data are never repeated as a climatology.
 """
 module CoastalRiverSources
 
-using Dates: Date, DateTime, Day, dayofyear, daysinyear, year
+using Dates: Date, DateTime, Day, Millisecond, dayofyear, daysinyear, year
 using DelimitedFiles: readdlm
 using FjordSim: Rivers, Plotting, fjord_data_root
 using FjordSim.Configs: AbstractRiverConfig
@@ -74,6 +74,8 @@ struct CSVRiversConfig <: AbstractRiverConfig
     directory::String
     locations::Vector{RiverLocation}
     years::Vector{Int}
+    start_date::DateTime
+    stop_date::DateTime
     search_radius::Int
     maximum_inflow_velocity::Float64
     csv_tracers::Vector{CSVTracer}
@@ -86,7 +88,9 @@ end
 function CSVRiversConfig(base; kwargs...)
     return CSVRiversConfig(;
         data_root = base.data_root,
-        years = base.years,
+        years = collect(year(base.start_date):year(base.stop_date - Millisecond(1))),
+        start_date = base.start_date,
+        stop_date = base.stop_date,
         search_radius = base.search_radius,
         maximum_inflow_velocity = base.maximum_inflow_velocity,
         kwargs...,
@@ -100,6 +104,8 @@ function CSVRiversConfig(;
     plot_file = "forcing_rivers_oxydep.png",
     locations = RIVER_LOCATIONS,
     years = [2020],
+    start_date = DateTime(minimum(years), 1, 1),
+    stop_date = DateTime(maximum(years) + 1, 1, 1),
     search_radius = 10,
     maximum_inflow_velocity = 1e-3,
     csv_tracers = CSV_TRACERS,
@@ -131,7 +137,7 @@ function CSVRiversConfig(;
 
     return CSVRiversConfig(
         String(data_root), String(output_file), String(plot_file), String(directory),
-        copy(locations), sort(unique(years)), search_radius, maximum_inflow_velocity,
+        copy(locations), sort(unique(years)), start_date, stop_date, search_radius, maximum_inflow_velocity,
         copy(csv_tracers), copy(constants), deepcopy(overrides), copy(discharge_directions),
         hold_final_day,
     )
@@ -239,7 +245,7 @@ end
 
 function main(;
     config = CSVRiversConfig(),
-    coverage = (DateTime(minimum(config.years), 1, 1), DateTime(maximum(config.years) + 1, 1, 1)),
+    coverage = (config.start_date, config.stop_date),
     overwrite = false,
 )
     bathymetry_file = joinpath(config.data_root, "bathymetry.nc")

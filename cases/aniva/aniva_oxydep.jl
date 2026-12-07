@@ -19,11 +19,12 @@
 # - HET and POM at constant concentrations.
 #
 # run_simulation reads boundaries_aniva.nc from prepare_open_boundary_aniva.jl, whose oxygen
-# is at 100% air saturation using boundary T/S and JRA55 pressure, not the legacy profile-based
-# boundary preparation below. The river_config writes forcing_rivers_oxydep.nc on the 2023
+# is interpolated from oxygen_t05_mean_2023.nc, not the legacy profile-based boundary preparation
+# below. The river_config writes forcing_rivers_oxydep.nc on the 2023
 # time axis, explicitly using 2024 river observations as a month/day seasonal proxy.
 # No prepared initial-state file is used. INITIAL_CONDITIONS_SOURCE selects an editable uniform
 # spin-up state or the last snapshot of an archived run. The GPU is required by default.
+# OxyDep coefficients are read from oxydep_bgc_params_aniva.toml beside this setup.
 
 using FjordSim
 using FjordSim: BoundaryData, Grids, InitialState, Simulations
@@ -45,6 +46,13 @@ end
 using .OXYDEPModel: OXYDEP, bgh_oxydep_boundary_conditions, oxydep_sediment_forcings
 
 const OXYDEP_TRACERS = (:NUT, :P, :HET, :POM, :DOM, :O₂)
+const NITROGEN_TRACERS = (:NUT, :P, :HET, :POM, :DOM)
+
+# Bounds of each OxyDep tracer's WENO advection, mmol m⁻³: zero below, so advection cannot create
+# the negatives `ScaleNegativeTracers` would otherwise clip to zero, and far above any value it holds.
+const OXYDEP_ADVECTION_BOUNDS = (
+    NUT = (0, 100), P = (0, 50), HET = (0, 50), POM = (0, 50), DOM = (0, 200), O₂ = (0, 1000),
+)
 
 INITIAL_CONDITIONS_SOURCE = :uniform
 INITIAL_RESULTS_DIRECTORY = fjord_results_root("aniva_oxydep_init")
@@ -130,6 +138,8 @@ Base.@kwdef mutable struct CopernicusBGCBoundaryDataConfig <: AbstractBoundaryDa
     open_edges::Vector{Symbol}
     architecture::Symbol
     parameters::Vector{String} = [entry.source for entry in values(COPERNICUS_BGC)]
+    start_date::DateTime = DateTime(2023, 1, 1)  
+    stop_date::DateTime  = DateTime(2024, 1, 1)
 end
 
 BoundaryData.boundary_variable_names(::CopernicusBGCBoundaryDataConfig) = copernicus_bgc_variable_names()
@@ -269,6 +279,8 @@ struct OxyDepBoundaryDataConfig <: AbstractBoundaryDataConfig
     open_edges::Vector{Symbol}
     architecture::Symbol
     parameters::Vector{String}
+    start_date::DateTime      
+    stop_date::DateTime
 end
 
 function OxyDepBoundaryDataConfig(base::CopernicusBoundaryDataConfig; output_file, plot_file)
@@ -283,6 +295,8 @@ function OxyDepBoundaryDataConfig(base::CopernicusBoundaryDataConfig; output_fil
         open_edges = base.open_edges,
         architecture = base.architecture,
         parameters = base.parameters,
+        start_date = base.start_date,   
+        stop_date  = base.stop_date, 
     )
     biogeochemistry = CopernicusBGCBoundaryDataConfig(
         data_root = base.data_root,
@@ -291,10 +305,13 @@ function OxyDepBoundaryDataConfig(base::CopernicusBoundaryDataConfig; output_fil
         plot_file = replace(plot_file, ".png" => "_bgc_intermediate.png"),
         open_edges = base.open_edges,
         architecture = base.architecture,
+        start_date = base.start_date,    
+        stop_date  = base.stop_date, 
     )
     return OxyDepBoundaryDataConfig(
         hydrophysics, biogeochemistry, base.data_root, output_file, plot_file, base.open_edges,
         base.architecture, base.parameters,
+        base.start_date, base.stop_date, 
     )
 end
 
@@ -312,9 +329,9 @@ function BoundaryData.fetch_boundary_data(target_grid, config::OxyDepBoundaryDat
     return combine_copernicus_bgc(config.data_root, config.biogeochemistry.output_directory)
 end
 
-function BoundaryData.regrid_boundary_data(target_grid, config::OxyDepBoundaryDataConfig; coverage = nothing)
-    result = BoundaryData.regrid_boundary_data(target_grid, config.hydrophysics; coverage)
-    regridded = BoundaryData.regrid_boundary_data(target_grid, config.biogeochemistry; coverage)
+function BoundaryData.regrid_boundary_data(target_grid, config::OxyDepBoundaryDataConfig)
+    result = BoundaryData.regrid_boundary_data(target_grid, config.hydrophysics)
+    regridded = BoundaryData.regrid_boundary_data(target_grid, config.biogeochemistry)
     profile = read_oxygen_profile(joinpath(config.data_root, OXYGEN_PROFILE_FILE))
 
     NCDataset(regridded.output_file) do bgc
@@ -392,9 +409,10 @@ end
 
 function Simulations.model_biogeochemistry(config::OxyDepBiogeochemistry, grid)
     light_attenuation = TwoBandPhotosyntheticallyActiveRadiation(grid, config.surface_PAR)
-    # Over the six OxyDep tracers only, with `invalid_fill_value = 0` rather than `NaN`: a `NaN` in
-    # one cell spreads to the whole domain within a few advection steps.
-    negative_tracer_modifier = ScaleNegativeTracers(OXYDEP_TRACERS; invalid_fill_value = 0)
+    # Over the five nitrogen tracers only, with `invalid_fill_value = 0` rather than `NaN`: a `NaN`
+    # in one cell spreads to the whole domain within a few advection steps. O₂ is in other units,
+    # so it would absorb their negatives; its bounded advection keeps it non-negative instead.
+    negative_tracer_modifier = ScaleNegativeTracers(NITROGEN_TRACERS; invalid_fill_value = 0)
     return OXYDEP(
         grid,
         config.parameter_file;
@@ -445,20 +463,22 @@ function aniva_oxydep(;
     physics = base.model_config
     run = base.run_config
     tracers = (:T, :S, OXYDEP_TRACERS...)
+    FT = base.grid_config.float_type
+
+    # Bounded WENO for the six OxyDep tracers, upwind around the river mouths like T and S; a
+    # tracer the NamedTuple omits would fall back to the unbounded `Centered()`.
+    oxydep_advection(bounds) = isnothing(river_config) ? WENO(FT; bounds) :
+        RiverMouthAdvection(interior = WENO(FT; bounds), width_cells = 2, narrow_cells = true)
 
     model = CoupledHydrostaticModel(
         buoyancy = physics.buoyancy,
         closure = physics.closure,
-        # Temperature's scheme for the six OxyDep tracers; a tracer the NamedTuple omits would fall
-        # back to the unbounded `Centered()`.
-        tracer_advection = merge(
-            physics.tracer_advection,
-            NamedTuple{OXYDEP_TRACERS}(map(_ -> physics.tracer_advection.T, OXYDEP_TRACERS)),
-        ),
+        tracer_advection = merge(physics.tracer_advection, map(oxydep_advection, OXYDEP_ADVECTION_BOUNDS)),
         momentum_advection = physics.momentum_advection,
         tracers = tracers,
         coriolis = physics.coriolis,
         sea_ice = physics.sea_ice,
+        radiative_forcing = physics.radiative_forcing,
         free_surface = physics.free_surface,
         extra_kwargs = physics.extra_kwargs,
     )
@@ -475,7 +495,7 @@ function aniva_oxydep(;
         atmosphere_config = base.atmosphere_config,
         model_config = OxyDepModel(model, tracers),
         biogeochemistry_config = OxyDepBiogeochemistry(
-            normpath(joinpath(@__DIR__, "..", "..", "src", "oxydep_bgc_params.toml")),
+            joinpath(@__DIR__, "oxydep_bgc_params_aniva.toml"),
             surface_PAR,
         ),
         boundary_condition_configs = base.boundary_condition_configs,
@@ -508,7 +528,7 @@ function aniva_oxydep(;
                 results_directory = initial_results_directory,
             ),
             start_date = run.start_date,
-            stop_time = run.stop_time,
+            stop_date = run.stop_date,
             loops = run.loops,
             pickup = pickup,
         ),

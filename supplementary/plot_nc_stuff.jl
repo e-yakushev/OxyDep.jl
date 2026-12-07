@@ -33,7 +33,10 @@ export LAND_COLOR,
        record_bottom_tracer,
        get_365_days_indices,
        plot_six_animations_365_days,
-       prepare_six_animations
+       prepare_six_animations,
+       geographic_aspect_ratio,
+       map_aspect,
+       map_axis_size
 
 # ----------------------------------------------------------
 # Basic utilities
@@ -54,6 +57,53 @@ end
 get_interior(A, inds...) =
     hasmethod(interior, Tuple{typeof(A),Vararg{Any}}) ? interior(A, inds...) : A[inds...]
 
+# Calculate geographic aspect ratio (lon/lat) in km for map proportions
+# lon_range and lat_range are coordinate vectors or (min, max) tuples.
+function geographic_aspect_ratio(lon_range, lat_range)
+    R = 6371.0  # Earth radius in km
+    
+    if isa(lon_range, AbstractVector)
+        lon_min, lon_max = minimum(lon_range), maximum(lon_range)
+    else
+        lon_min, lon_max = lon_range
+    end
+    if isa(lat_range, AbstractVector)
+        lat_min, lat_max = minimum(lat_range), maximum(lat_range)
+    else
+        lat_min, lat_max = lat_range
+    end
+    
+    # Great-circle distance for latitude span
+    φ1 = deg2rad(lat_min); φ2 = deg2rad(lat_max)
+    dφ = deg2rad(lat_max - lat_min)
+    lat_dist = 2R * asin(min(1.0, sqrt(sin(dφ/2)^2)))
+    
+    # Great-circle distance for longitude span at mean latitude
+    mean_lat = (lat_min + lat_max) / 2
+    φ_mean = deg2rad(mean_lat)
+    dλ = deg2rad(lon_max - lon_min)
+    lon_dist = R * 2 * asin(min(1.0, sqrt(sin(dλ/2)^2 * cos(φ_mean)^2)))
+    
+    return lon_dist / lat_dist
+end
+
+# East-west over north-south extent in km of a map whose cell centres are `longitudes` and
+# `latitudes`, measured to the outer cell edges.
+function map_aspect(longitudes, latitudes)
+    nx, ny = length(longitudes), length(latitudes)
+    longitude_span = (last(longitudes) - first(longitudes)) * nx / (nx - 1)
+    latitude_span = (last(latitudes) - first(latitudes)) * ny / (ny - 1)
+    mean_latitude = (first(latitudes) + last(latitudes)) / 2
+    return abs(longitude_span * cosd(mean_latitude) / latitude_span)
+end
+
+# Axis `(width, height)` in pixels with the map's true proportions, the longer side `longest`.
+function map_axis_size(longitudes, latitudes; longest=300)
+    aspect = map_aspect(longitudes, latitudes)
+    return aspect >= 1 ? (longest, round(Int, longest / aspect)) :
+                         (round(Int, longest * aspect), longest)
+end
+
 # ----------------------------------------------------------
 # Plot: vertical distributions at a point
 # ----------------------------------------------------------
@@ -64,7 +114,7 @@ function plot_ztime(NUT, O₂, O₂_sat, PHY, HET, T, DOM, POM, S, i, j, times, 
     axis_kwargs = (
         xlabel = "Time (days)",
         ylabel = "z (m)",
-        xticks = (0:50:times[end]),
+        xticks = (0:50:times[end] / days),
         xtickformat = "{:.0f}",
     )
 
@@ -126,16 +176,20 @@ end
 # ----------------------------------------------------------
 
 function plot_param_transect(Par_transect_slice, title_str, depth, transect, folder;
-                             colormap=:turbo, day_index=1, whiteline=1.0, colorrange=nothing)
+                             colormap=:turbo, day_index=1, whiteline=1.0, colorrange=nothing,
+                             distance=nothing, name=nothing)
 
     depth = vec(depth)
     nmax  = length(transect)
 
-    dist = zeros(Float64, nmax)
-    for n in 2:nmax
-        (_, i1, j1, _) = transect[n-1]
-        (_, i2, j2, _) = transect[n]
-        dist[n] = dist[n-1] + hypot(i2 - i1, j2 - j1) * 0.2
+    # Without `distance`, cells are assumed 0.2 km apart (the inner Oslofjord grid).
+    dist = isnothing(distance) ? zeros(Float64, nmax) : Float64.(distance)
+    if isnothing(distance)
+        for n in 2:nmax
+            (_, i1, j1, _) = transect[n-1]
+            (_, i2, j2, _) = transect[n]
+            dist[n] = dist[n-1] + hypot(i2 - i1, j2 - j1) * 0.2
+        end
     end
 
     fig = Figure(size=(900, 450), fontsize=24)
@@ -188,9 +242,9 @@ function plot_param_transect(Par_transect_slice, title_str, depth, transect, fol
         Colorbar(fig[1, 2], hm, label=title_str, width=25)
     end
 
-    title_short = title_str[1:something(findfirst('[', title_str), length(title_str)+1)-1]
+    title_short = strip(title_str[1:something(findfirst('[', title_str), length(title_str)+1)-1])
 
-    filename = joinpath(folder, "transect_$(title_short)_day_$(day_index).png")
+    filename = joinpath(folder, "transect_$(something(name, title_short))_day_$(day_index).png")
     save(filename, fig, px_per_unit=2)
 
     @info "Saved plot to $filename"
@@ -205,25 +259,38 @@ end
 
 function plot_bottom_depth_map!(fig, pos, bottom_z::AbstractMatrix{<:Integer}, z_vals::AbstractVector;
                                 title_str="Bottom depth [m]", use_abs=true,
-                                colormap=:viridis, whiteline=0.0)
-    depth_map = [z_vals[bottom_z[i, j]] for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
+                                colormap=:viridis, whiteline=0.0, land_mask=nothing,
+                                longitudes=nothing, latitudes=nothing)
+    depth_map = [bottom_z[i, j] == 0 || (!isnothing(land_mask) && land_mask[i, j]) ?
+                 NaN : Float64(z_vals[bottom_z[i, j]])
+                 for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
     if use_abs
         depth_map = abs.(depth_map)
     end
 
-    @. depth_map = ifelse(bottom_z == 0, NaN, depth_map)
-
     finite_vals = depth_map[isfinite.(depth_map)]
     colorrange = isempty(finite_vals) ? (0.0, 1.0) : (minimum(finite_vals), maximum(finite_vals))
 
-    ax = Axis(fig[pos...]; title=title_str,
-              width=200, height=300,
-              xlabel="", ylabel="")
-    hm = heatmap!(ax, depth_map; colorrange=colorrange,
-                  colormap=colormap, nan_color=:silver)
-    if whiteline != 0.0
-        contour!(ax, depth_map; levels=[whiteline], color=:white,
-                 linewidth=4, linestyle=:dot)
+    if isnothing(longitudes) || isnothing(latitudes)
+        ax = Axis(fig[pos...]; title=title_str,
+                  width=200, height=300,
+                  xlabel="", ylabel="")
+        hm = heatmap!(ax, depth_map; colorrange=colorrange,
+                      colormap=colormap, nan_color=:silver)
+        if whiteline != 0.0
+            contour!(ax, depth_map; levels=[whiteline], color=:white,
+                     linewidth=4, linestyle=:dot)
+        end
+    else
+        width, height = map_axis_size(longitudes, latitudes; longest=800)
+        ax = Axis(fig[pos...]; title=title_str, width=width, height=height,
+                  xlabel="Longitude (°E)", ylabel="Latitude (°N)")
+        hm = heatmap!(ax, longitudes, latitudes, depth_map; colorrange=colorrange,
+                      colormap=colormap, nan_color=:silver)
+        if whiteline != 0.0
+            contour!(ax, longitudes, latitudes, depth_map; levels=[whiteline], color=:white,
+                     linewidth=4, linestyle=:dot)
+        end
     end
     Colorbar(fig[pos[1], pos[2]+1], hm, vertical=true)
 end
@@ -407,19 +474,23 @@ end
 # Depth map + transect figure
 # ----------------------------------------------------------
 
-function make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon, real_lat, i_vals, j_vals)
-    fig_depth_map = Figure(size=(1200, 1000))
+function make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon, real_lat, i_vals, j_vals;
+                                               land_mask=nothing)
+    width, height = map_axis_size(real_lon, real_lat; longest=1000)
+    fig_depth_map = Figure()
 
     ax_depth = Axis(fig_depth_map[1, 1], title="Bottom depth (m)",
                     xlabel="Longitude (°E)",
-                    ylabel="Latitude (°N)")
+                    ylabel="Latitude (°N)",
+                    width=width, height=height)
 
     lon_vals = real_lon[i_vals]
     lat_vals = real_lat[j_vals]
 
-    depth_map = [depth[bottom_z[i, j]] for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
+    depth_map = [bottom_z[i, j] == 0 || (!isnothing(land_mask) && land_mask[i, j]) ?
+                 NaN : Float64(depth[bottom_z[i, j]])
+                 for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
     depth_map = abs.(depth_map)
-    @. depth_map = ifelse(bottom_z == 0, NaN, depth_map)
 
     hm = heatmap!(ax_depth, real_lon, real_lat, depth_map; colormap=Reverse(:oslo25))
     Colorbar(fig_depth_map[1, 2], hm, label="Depth (m)")
@@ -429,6 +500,7 @@ function make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon
                       linewidth=2.5,
                       linestyle=:solid)
 
+    resize_to_layout!(fig_depth_map)
     save(joinpath(folder, "Bottom_depth_and_transect_map.png"), fig_depth_map)
     println("Saved: Bottom_depth_and_transect_map.png")
 end
@@ -449,8 +521,9 @@ function plot_tracer_subplot_map!(fig, pos, data, title_str, longitudes, latitud
         latitudes = range(first(latitudes), last(latitudes), length=nj)
     end
 
+    width, height = map_axis_size(longitudes, latitudes)
     ax = Axis(fig[pos...]; title=title_str,
-              width=180, height=300,
+              width=width, height=height,
               xlabel="Longitude (°E)", ylabel="Latitude (°N)")
 
     # Land cells arrive as NaN (drawn with `nan_color`); push water cells at or below
@@ -582,13 +655,15 @@ function record_horizontal_tracer(tracer, times, folder, name, label,
     Ti = @lift mark_land_and_zero!(get_slice($iter), land_mask, colorrange)
     title = @lift "$label at $(prettydays(times[$iter]))"
 
-    fig = Figure(size=(400, 550), fontsize=20)
-    ax  = Axis(fig[1, 1]; title=title,
+    width, height = map_axis_size(longitudes, latitudes; longest=600)
+    fig = Figure(fontsize=20)
+    ax  = Axis(fig[1, 1]; title=title, width=width, height=height,
                xlabel="Longitude (°E)", ylabel="Latitude (°N)")
     hm  = heatmap!(ax, longitudes, latitudes, Ti,
                    colorrange=colorrange, colormap=colormap,
                    nan_color=LAND_COLOR, lowclip=ZERO_COLOR)
     Colorbar(fig[0, 1], hm, vertical=false)
+    resize_to_layout!(fig)
 
     record(fig, joinpath(folder, "movie_$(name)_iz_$iz.gif"), 1:Nt,
            framerate=framerate) do i
@@ -600,20 +675,23 @@ end
 function record_bottom_tracer(variable, var_name, Nz, times, folder,
                               longitudes, latitudes;
                               colorrange=(-1, 350), colormap=:turbo,
-                              figsize=(1000, 400), speed=3.0)
+                              figsize=(1000, 400), speed=3.0,
+                              bottom_z=nothing, land_mask=nothing, label="$(var_name), μM")
     dt_days = (times[2] - times[1]) / 86400.0  # snapshot interval in days
     framerate = max(1, round(Int, speed / dt_days))
     Nt = length(times)
-    bottom_z = ones(Int, size(variable, 1), size(variable, 2))
-    for i = 1:size(variable, 1)
-        for j = 1:size(variable, 2)
-            for k = size(variable, 3):-1:1
-                if variable[i, j, k, 1] == 0
-                    bottom_z[i, j] = k
-                    if k != Nz
-                        bottom_z[i, j] = k + 1
+    if isnothing(bottom_z)
+        bottom_z = ones(Int, size(variable, 1), size(variable, 2))
+        for i = 1:size(variable, 1)
+            for j = 1:size(variable, 2)
+                for k = size(variable, 3):-1:1
+                    if variable[i, j, k, 1] == 0
+                        bottom_z[i, j] = k
+                        if k != Nz
+                            bottom_z[i, j] = k + 1
+                        end
+                        break
                     end
-                    break
                 end
             end
         end
@@ -621,19 +699,22 @@ function record_bottom_tracer(variable, var_name, Nz, times, folder,
 
     bottom_slice(n) = [Float64(variable[i, j, bottom_z[i, j], n])
                        for i in 1:size(variable, 1), j in 1:size(variable, 2)]
-    land_mask = static_land_mask(bottom_slice, Nt)
+    isnothing(land_mask) && (land_mask = static_land_mask(bottom_slice, Nt))
 
     iter = Observable(1)
     f = @lift mark_land_and_zero!(bottom_slice($iter), land_mask, colorrange)
 
-    title = @lift "bottom $(var_name), μM at " * prettydays(times[$iter])
+    title = @lift "bottom $label at " * prettydays(times[$iter])
+    # `figsize` only sets the starting size: the figure is fitted to the map's true proportions.
+    width, height = map_axis_size(longitudes, latitudes; longest=600)
     fig = Figure(size=figsize)
-    ax  = Axis(fig[1, 1]; title=title,
+    ax  = Axis(fig[1, 1]; title=title, width=width, height=height,
                xlabel="Longitude (°E)", ylabel="Latitude (°N)")
     hm  = heatmap!(ax, longitudes, latitudes, f,
                    colorrange=colorrange, colormap=colormap,
                    nan_color=LAND_COLOR, lowclip=ZERO_COLOR)
-    Colorbar(fig[0, 1], hm, vertical=false, label="$(var_name), μM")
+    Colorbar(fig[0, 1], hm, vertical=false, label=label)
+    resize_to_layout!(fig)
 
     record(fig, joinpath(folder, "movie_$(var_name).gif"), 1:Nt,
            framerate=framerate) do i
@@ -679,6 +760,7 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
     times_days = times_seconds ./ (24 * 3600)
 
     fig = Figure(size=figsize, fontsize=fontsize)
+    map_width, map_height = map_axis_size(longitudes, latitudes; longest=500)
     axes_vec     = Any[]
     heatmaps_vec = Any[]
 
@@ -697,6 +779,7 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
         col = ((i - 1) % 3) + 1
 
         ax = Axis(fig[row, col*2-1],
+                  width=map_width, height=map_height,
                   xlabel=(row == 2 ? "Longitude (°E)" : ""),
                   ylabel=(col == 1 ? "Latitude (°N)" : ""),
                   title=labels[i])
@@ -726,6 +809,7 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
 
     rowgap!(fig.layout, 15)
     colgap!(fig.layout, 10)
+    resize_to_layout!(fig)
 
     output_file = joinpath(folder, "six_animations_365days_iz_$iz.gif")
     @info "Starting 365-day animation recording with $Nt frames..."

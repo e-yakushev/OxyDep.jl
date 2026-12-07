@@ -9,7 +9,7 @@ using CairoMakie
 using Statistics
 
 # Put the helper code in a separate file:
-include("plot_nc_stuff_iof_fine.jl")
+include("plot_nc_stuff.jl")
 using .plot_nc_stuff
 import .plot_nc_stuff: prettydays, replace_zeros_with_NaN!, get_interior,
        plot_ztime, plot_param_transect, plot_bottom_depth_map!,

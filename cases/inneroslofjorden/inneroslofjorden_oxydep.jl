@@ -11,6 +11,7 @@ There is no interior forcing (no `forcing_oxydep.nc`). The model reads only:
 - `atmosphere.nc` (`prepare_atmosphere`),
 
 all under `fjord_data_root("inneroslofjorden")`.
+OxyDep coefficients are read from `oxydep_bgc_params_iof.toml` beside this setup.
 
     julia --project=/path/to/FjordSim.jl -m FjordSim run_simulation \\
         --config cases/inneroslofjorden/inneroslofjorden_oxydep.jl
@@ -174,6 +175,7 @@ function inneroslofjorden_oxydep(;
         tracers = tracers,
         coriolis = physics.coriolis,
         sea_ice = physics.sea_ice,
+        radiative_forcing = physics.radiative_forcing,
         free_surface = physics.free_surface,
         extra_kwargs = physics.extra_kwargs,
     )
@@ -185,13 +187,14 @@ function inneroslofjorden_oxydep(;
         # Writes and reads `boundaries_oxydep.nc`.
         boundary_data_config = InnerOslofjordOpenBoundary.boundary_config(
             data_root = base.bathymetry_config.data_root,
-            years = base.boundary_data_config.years,
+            start_date = base.boundary_data_config.start_date,
+            stop_date = base.boundary_data_config.stop_date,
             open_edges = base.boundary_data_config.open_edges,
         ),
         atmosphere_config = base.atmosphere_config,
         model_config = OxyDepModel(model, tracers),
         biogeochemistry_config = OxyDepBiogeochemistry(
-            normpath(joinpath(@__DIR__, "..", "..", "src", "oxydep_bgc_params.toml")),
+            joinpath(@__DIR__, "oxydep_bgc_params_iof.toml"),
             surface_PAR,
         ),
         boundary_condition_configs = base.boundary_condition_configs,
@@ -224,7 +227,7 @@ function inneroslofjorden_oxydep(;
                 results_directory = initial_results_directory,
             ),
             start_date = run.start_date,
-            stop_time = run.stop_time,
+            stop_date = run.stop_date,
             loops = run.loops,
             pickup = PICKUP,
         ),

@@ -9,7 +9,7 @@ using CairoMakie
 using Statistics
 
 # Put the helper code in a separate file:
-include("plot_nc_stuff_iof_fine.jl")
+include("plot_nc_stuff.jl")
 using .plot_nc_stuff
 import .plot_nc_stuff: prettydays, replace_zeros_with_NaN!, get_interior,
        plot_ztime, plot_param_transect, plot_bottom_depth_map!,
@@ -19,27 +19,41 @@ import .plot_nc_stuff: prettydays, replace_zeros_with_NaN!, get_interior,
        plot_tracer_subplot_map!, bottom_slices_at_day, oxygen_saturation,
        record_horizontal_tracer, record_bottom_tracer, 
        get_365_days_indices, plot_six_animations_365_days,
-       prepare_six_animations, LAND_COLOR, ZERO_COLOR
+       prepare_six_animations, LAND_COLOR, ZERO_COLOR, geographic_aspect_ratio
 
 # ===================== MAIN CODE STARTS HERE =====================
+# Black Sea run (cases/blacksea/blacksea_oxydep.jl). Results land in
+# `fjord_results_root("blacksea_oxydep")`; pick the newest ocean snapshot there.
 base_dir = dirname(@__DIR__)
-folder = joinpath(homedir(), "FjordSim_results", "inneroslofjorden_oxydep")
-filename = joinpath(folder, "snapshots_ocean_20261106T211504.nc")   
-#folder = joinpath(base_dir, "data", "output", "inner_oslofjord_fine")
-#filename = joinpath(folder, "snapshots_ocean_fine")
+folder = joinpath(homedir(), "FjordSim_results", "blacksea_oxydep")
+let files = filter(f -> startswith(f, "snapshots_ocean_") && endswith(f, ".nc"), readdir(folder))
+    isempty(files) && error("No snapshots_ocean_*.nc found in $folder")
+    # Prefer the file with the most time records (ties: newest name) — the most plottable run.
+    nrec(f) = NCDataset(joinpath(folder, f)) do d
+        haskey(d, "time") ? length(d["time"]) : 0
+    end
+    best, bestn = first(sort(files)), -1
+    for f in sort(files)
+        n = nrec(f)
+        n >= bestn && ((best, bestn) = (f, n))
+    end
+    global filename = joinpath(folder, best)
+    @info "Selected $best with $bestn time records"
+end
+@info "Reading $filename"
 
 # ===================== PLOTTING CONFIGURATION =====================
 # Map plotting parameters for each tracer (also used for bottom maps and animations)
 const PLOT = Dict(
-    :T       => (label="T [°C]",      colorrange=(0, 20),    colormap=Reverse(:RdYlBu),           whiteline=0.0),
-    :S       => (label="S [psu]",     colorrange=(15, 35),   colormap=:viridis,                    whiteline=0.0),
+    :T       => (label="T [°C]",      colorrange=(0, 28),    colormap=Reverse(:RdYlBu),           whiteline=0.0),
+    :S       => (label="S [psu]",     colorrange=(14, 23),   colormap=:viridis,                    whiteline=0.0),
     :e       => (label="e [m²/s²]",   colorrange=nothing,    colormap=:viridis,                    whiteline=1.0),
     :O2      => (label="O₂ [μM]",     colorrange=(0, 350),   colormap=:turbo,                      whiteline=67.0),
     :O2sat   => (label="O₂ [%]",      colorrange=(0, 150),   colormap=:gist_stern,                 whiteline=100.0),
     :P       => (label="PHY [μM N]",  colorrange=(0, 5),     colormap=Reverse(:cubehelix),         whiteline=0.0),
     :HET     => (label="HET [μM N]",  colorrange=(0, 5),     colormap=Reverse(:afmhot),            whiteline=0.0),
     :NUT     => (label="NUT [μM N]",  colorrange=(0, 40),    colormap=Reverse(:cherry),            whiteline=0.0),
-    :DOM     => (label="DOM [μM N]",  colorrange=(0, 15),    colormap=Reverse(:CMRmap),            whiteline=0.0),
+    :DOM     => (label="DOM [μM N]",  colorrange=(0, 100),    colormap=Reverse(:CMRmap),            whiteline=0.0),
     :POM     => (label="POM [μM N]",  colorrange=(0, 5),     colormap=Reverse(:greenbrownterrain), whiteline=0.0),
     :u       => (label="u [m/s]",     colorrange=(-0.2, 0.2),colormap=Reverse(:seismic),           whiteline=0.0),
     :v       => (label="v [m/s]",     colorrange=(-0.2, 0.2),colormap=Reverse(:seismic),           whiteline=0.0),
@@ -79,13 +93,11 @@ ds       = NCDataset("$filename", "r")
 # flags to control which plots to make:
 BGC_             = true     # to include BGC fields and related plots
 Ci_              = false     # to include Ci fields and related plots
-maps_animations_ = true     # to prepare individual tracer animations 
+maps_animations_ = true     # to prepare individual tracer animations (surface, 100 m, bottom)
 six_animations_  = false    # to prepare 6-maps-tracer animations 
 # general settings for plots:
-plot_dates     = [25, 70, 115, 160, 205, 250, 295, 350] # for maps and transects 
-#plot_dates     = [40, 100, 160, 220, 280, 340] # for maps and transects 
-animation_speed = 10.0  # model days per second of animation
-#plot_dates     = [36, 72, 108, 144, 180, 226, 262, 298, 334]
+plot_dates     = [15, 75, 135, 195, 255, 315] # seasonal days for maps and transects
+animation_speed = 30.0  # model days per second of animation
 
 ###################################################
 # ----- Explore the contents of the NetCDF file ---
@@ -190,61 +202,231 @@ end
 
 ##########################################
 # ------------------ Coordinates for plotting ------------------
-# Drammenfjord: lon 10.23–10.45, lat 59.585–59.755
-#oslo_fjord_lon_min = 10.23
-#oslo_fjord_lon_max = 10.45
-#oslo_fjord_lat_min = 59.585
-#oslo_fjord_lat_max = 59.755
-
-# Inner Oslofjord: lon 10.46, 10.79, lat 59.64, 59.92
-oslo_fjord_lon_min = 10.46
-oslo_fjord_lon_max = 10.79
-oslo_fjord_lat_min = 59.64
-oslo_fjord_lat_max = 59.92
+# Black Sea domain (cases/blacksea/blacksea.jl: BLACKSEA_LONGITUDE, BLACKSEA_LATITUDE).
+blacksea_lon_min = 27.0
+blacksea_lon_max = 42.0
+blacksea_lat_min = 40.5
+blacksea_lat_max = 47.0
 
 # Use actual data dimensions (may differ from grid coordinate variables due to staggering)
 data_Nx = size(T, 1)
 data_Ny = size(T, 2)
-real_lon = range(oslo_fjord_lon_min, oslo_fjord_lon_max, length=data_Nx)
-real_lat = range(oslo_fjord_lat_min, oslo_fjord_lat_max, length=data_Ny)
+real_lon = range(blacksea_lon_min, blacksea_lon_max, length=data_Nx)
+real_lat = range(blacksea_lat_min, blacksea_lat_max, length=data_Ny)
+
+# Nearest grid index to a geographic coordinate, and the (i, j) of a lon/lat point.
+nearest_index(coord_range, value) = argmin(abs.(collect(coord_range) .- value))
+grid_ij(lon, lat) = (nearest_index(real_lon, lon), nearest_index(real_lat, lat))
+
+# Depth-layer indices: surface is the top cell (k = Nz), the 100 m layer is the cell
+# centre closest to -100 m. `depth` holds cell centres (negative, deepest first).
+surface_index = Nz
+depth_100m_index = argmin(abs.(depth .+ 100.0))
+@info "Surface layer k=$surface_index (z=$(round(depth[surface_index]; digits=1)) m), " *
+      "100 m layer k=$depth_100m_index (z=$(round(depth[depth_100m_index]; digits=1)) m)"
+
+# Nearest recorded output index to a given model day, and which requested days are covered.
+day_index_for(day) = argmin(abs.(times ./ 86400 .- day))
+max_data_day = times[end] / 86400
+plot_dates = filter(d -> d <= max_data_day + 1e-6, plot_dates)
+@info "Plotting days within data (≤ $(round(max_data_day; digits=1)) d): $plot_dates"
+
+# Great-circle distance in km, for transect distance axes.
+function haversine_km(lon1, lat1, lon2, lat2)
+    R = 6371.0
+    φ1 = deg2rad(lat1); φ2 = deg2rad(lat2)
+    dφ = deg2rad(lat2 - lat1); dλ = deg2rad(lon2 - lon1)
+    a = sin(dφ / 2)^2 + cos(φ1) * cos(φ2) * sin(dλ / 2)^2
+    return 2R * asin(min(1.0, sqrt(a)))
+end
 
 ##########################################
-# -----------Compute additional variables ------------------
-# oxygen saturation and bottom depth from O₂
+# -------- Geometry: sea floor and water mask (from salinity) --------
+# Salinity is non-zero in every wet cell and exactly zero in land / below-floor cells,
+# so it defines the geometry robustly even where the deep Black Sea is anoxic (O₂ = 0) —
+# an O₂-based mask would mistake that anoxic deep water for land.
+bottom_z = compute_bottom_index_from_O2(S, Nz)   # deepest wet cell index per column
+
+water_mask = falses(data_Nx, data_Ny, Nz)
+for i in 1:data_Nx, j in 1:data_Ny
+    bz = bottom_z[i, j]
+    if S[i, j, bz, 1] != 0           # a genuine wet column
+        water_mask[i, j, bz:Nz] .= true
+    end
+end
+n_water = sum(water_mask)
+println("Water mask: $n_water water cells out of $(data_Nx * data_Ny * Nz) total")
+
+##########################################
+# ===================== ANIMATIONS (produced first) =====================
+# Surface, 100 m and bottom animations for the main tracers. Land cells (salinity == 0
+# at every time) are drawn in LAND_COLOR; wet cells at or below the scale minimum in
+# ZERO_COLOR, so an anoxic (O₂ = 0) deep basin stays distinct from land.
+
+# A cell is land at depth layer `iz` where salinity is zero there at every time.
+function bs_land_mask_at(iz)
+    mask = S[:, :, iz, 1] .== 0
+    for n in 2:length(times)
+        @. mask &= (S[:, :, iz, n] == 0)
+    end
+    return mask
+end
+
+# The deepest wet cell is land only where the whole column is dry.
+bs_bottom_land = [!any(@view water_mask[i, j, :]) for i in 1:data_Nx, j in 1:data_Ny]
+
+# Land -> NaN (LAND_COLOR); wet value at/below the scale minimum -> under range (ZERO_COLOR via lowclip).
+function bs_mark!(slice, land, colorrange)
+    cmin = first(colorrange)
+    sentinel = cmin - (abs(cmin) + one(cmin))
+    @. slice = ifelse(land, NaN, ifelse(slice <= cmin, sentinel, slice))
+    return slice
+end
+
+bs_framerate() = length(times) < 2 ? 1 :
+                 max(1, round(Int, animation_speed / ((times[2] - times[1]) / 86400)))
+
+# Animate a single depth layer (iz) of a 4-D tracer array over time.
+function animate_layer(arr, iz, name, label, colorrange, colormap)
+    Nt = length(times)
+    land = bs_land_mask_at(iz)
+    get_slice(n) = Float64.(arr[:, :, iz, n])
+    iter = Observable(1)
+    frame = @lift bs_mark!(get_slice($iter), land, colorrange)
+    title = @lift "$label — $(prettydays(times[$iter]))"
+    fig = Figure(size=(1100, 620), fontsize=18)
+    ax = Axis(fig[1, 1]; title=title, aspect=DataAspect(),
+              xlabel="Longitude (°E)", ylabel="Latitude (°N)")
+    hm = heatmap!(ax, real_lon, real_lat, frame; colorrange=colorrange, colormap=colormap,
+                  nan_color=LAND_COLOR, lowclip=ZERO_COLOR)
+    Colorbar(fig[1, 2], hm, label=label)
+    record(fig, joinpath(folder, "movie_$(name).gif"), 1:Nt; framerate=bs_framerate()) do i
+        iter[] = i
+    end
+    @info "Saved: movie_$(name).gif"
+end
+
+# Animate the deepest wet cell of a 4-D tracer array over time.
+function animate_bottom(arr, name, label, colorrange, colormap)
+    Nt = length(times)
+    get_slice(n) = [Float64(arr[i, j, bottom_z[i, j], n]) for i in 1:data_Nx, j in 1:data_Ny]
+    iter = Observable(1)
+    frame = @lift bs_mark!(get_slice($iter), bs_bottom_land, colorrange)
+    title = @lift "bottom $label — $(prettydays(times[$iter]))"
+    fig = Figure(size=(1100, 620), fontsize=18)
+    ax = Axis(fig[1, 1]; title=title, aspect=DataAspect(),
+              xlabel="Longitude (°E)", ylabel="Latitude (°N)")
+    hm = heatmap!(ax, real_lon, real_lat, frame; colorrange=colorrange, colormap=colormap,
+                  nan_color=LAND_COLOR, lowclip=ZERO_COLOR)
+    Colorbar(fig[1, 2], hm, label=label)
+    record(fig, joinpath(folder, "movie_$(name)_bottom.gif"), 1:Nt; framerate=bs_framerate()) do i
+        iter[] = i
+    end
+    @info "Saved: movie_$(name)_bottom.gif"
+end
+
+if maps_animations_ && length(times) >= 2
+    anim_tracers = Tuple{Symbol,Any}[(:T, T), (:S, S)]
+    if BGC_
+        append!(anim_tracers, Tuple{Symbol,Any}[(:O2, O₂), (:NUT, NUT), (:P, P), (:DOM, DOM)])
+    end
+    for (sym, arr) in anim_tracers
+        spec = PLOT[sym]
+        animate_layer(arr, surface_index,    "$(sym)_surf", spec.label, spec.colorrange, spec.colormap)
+        animate_layer(arr, depth_100m_index, "$(sym)_100m", spec.label, spec.colorrange, spec.colormap)
+        animate_bottom(arr,                  "$(sym)",       spec.label, spec.colorrange, spec.colormap)
+    end
+end
+
+##########################################
+# -------- Oxygen saturation (needed by maps and depth-time plots) --------
 if BGC_
     Pressure = compute_pressure_from_depth(T, depth, Nz)
     O₂_sat_val, O₂_sat = compute_oxygen_saturation_fields(T, S, Pressure, O₂)
     println("O₂_sat_val stats — min: ", minimum(O₂_sat_val), ", max: ", maximum(O₂_sat_val))
     println("O₂_sat % stats — min: ", minimum(O₂_sat), ", max: ", maximum(O₂_sat))
-
-    bottom_z = compute_bottom_index_from_O2(O₂, Nz)
-
-    # Build 3D water mask from bottom_z: water cells are k >= bottom_z[i,j]
-    water_mask = falses(data_Nx, data_Ny, Nz)
-    for i in 1:data_Nx, j in 1:data_Ny
-        bz = bottom_z[i, j]
-        # Only mark as water if the bottom cell actually has non-zero O₂
-        if O₂[i, j, bz, 1] != 0
-            water_mask[i, j, bz:Nz] .= true
-        end
-    end
-    n_water = sum(water_mask)
-    println("Water mask: $n_water water cells out of $(data_Nx * data_Ny * Nz) total")
 end
 
-# compute coordinated of the transect line (i, j) points along the 
-# deepest bottom, for each column in the horizontal plane
-transect = compute_transect(bottom_z, Nz)
-#transect = compute_transect(bottom_z)
+# ---- Transect: Western Coast → W-Gyre → Center (43.5°N, 34°E) → E-Gyre → Eastern Coast ----
+# This is a continuous transect crossing the entire Black Sea, passing through both gyres
+# Starting from western coast, through western gyre, center, eastern gyre, to eastern coast
+const TRANSECT_WESTERN_COAST  = (27.0, 42.0)   # Western boundary at 43.5°N
+const WESTERN_GYRE_CENTER     = (31.0, 43.0)   # Western Gyre center
+const TRANSECT_CENTER         = (34.0, 43.4)   # Center point
+const EASTERN_GYRE_CENTER     = (38.0, 42.8)   # Eastern Gyre center
+const TRANSECT_EASTERN_COAST  = (42.0, 41.5)   # Eastern boundary at 43.5°N
+
+# Grid cells along the straight line between two lon/lat points: step in index space and
+# keep each distinct (i, j). The 4th tuple entry (deepest wet cell) matches the layout the
+# transect helpers expect.
+function line_transect(lon0, lat0, lon1, lat1, real_lon, real_lat, bottom_z)
+    i0, j0 = nearest_index(real_lon, lon0), nearest_index(real_lat, lat0)
+    i1, j1 = nearest_index(real_lon, lon1), nearest_index(real_lat, lat1)
+    nsteps = max(abs(i1 - i0), abs(j1 - j0))
+    transect = Tuple{Int,Int,Int,Int}[]
+    num = 1
+    last_ij = (0, 0)
+    for s in 0:nsteps
+        frac = nsteps == 0 ? 0.0 : s / nsteps
+        i = round(Int, i0 + frac * (i1 - i0))
+        j = round(Int, j0 + frac * (j1 - j0))
+        if (i, j) != last_ij
+            push!(transect, (num, i, j, bottom_z[i, j]))
+            num += 1
+            last_ij = (i, j)
+        end
+    end
+    return transect
+end
+
+# Build a continuous transect through multiple waypoints
+# Western Coast → Western Gyre → Center → Eastern Gyre → Eastern Coast
+function build_continuous_transect(waypoints, real_lon, real_lat, bottom_z)
+    # waypoints: list of (lon, lat) tuples
+    transect = Tuple{Int,Int,Int,Int}[]
+    num = 1
+    
+    # Connect each successive pair of waypoints
+    for i in 1:length(waypoints)-1
+        lon0, lat0 = waypoints[i]
+        lon1, lat1 = waypoints[i+1]
+        
+        # Build segment from waypoint i to waypoint i+1
+        segment = line_transect(lon0, lat0, lon1, lat1, real_lon, real_lat, bottom_z)
+        
+        # Add segment to transect, skipping first point for all segments after the first
+        # (to avoid duplication at waypoints)
+        start_idx = i == 1 ? 1 : 2
+        for j in start_idx:length(segment)
+            push!(transect, (num, segment[j][2], segment[j][3], segment[j][4]))
+            num += 1
+        end
+    end
+    
+    return transect
+end
+
+# Create waypoints for the continuous transect
+waypoints = [
+    TRANSECT_WESTERN_COAST,
+    WESTERN_GYRE_CENTER,
+    TRANSECT_CENTER,
+    EASTERN_GYRE_CENTER,
+    TRANSECT_EASTERN_COAST
+]
+
+transect = build_continuous_transect(waypoints, real_lon, real_lat, bottom_z)
 i_vals   = [t[2] for t in transect]
 j_vals   = [t[3] for t in transect]
+println("✅ Transect: Western Coast → W-Gyre → Center → E-Gyre → Eastern Coast: $(length(transect)) cells")
 
+# Cumulative great-circle distance (km) along the transect, for the distance axis.
 function transect_distances(transect)
     dist = zeros(Float64, length(transect))
     for n in 2:length(transect)
         (_, i1, j1, _) = transect[n-1]
         (_, i2, j2, _) = transect[n]
-        dist[n] = dist[n-1] + hypot(i2 - i1, j2 - j1) * 0.2
+        dist[n] = dist[n-1] + haversine_km(real_lon[i1], real_lat[j1], real_lon[i2], real_lat[j2])
     end
     return dist
 end
@@ -454,7 +636,9 @@ end
 
 ##########################################
 # Bottom depth map
-fig_depth_map0 = Figure(size=(1200, 1000))
+# Calculate proper geographic aspect ratio for Black Sea
+bs_aspect = geographic_aspect_ratio(real_lon, real_lat)
+fig_depth_map0 = Figure(size=(1200, round(Int, 1200 / bs_aspect)))
 plot_bottom_depth_map!(fig_depth_map0, (1, 1), bottom_z, depth;
                        title_str="Bottom depth (m)", use_abs=true,
                        colormap=Reverse(:oslo25), whiteline=0.0)
@@ -466,21 +650,23 @@ println("Saved: Bottom_depth_map.png")
 make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon, real_lat, i_vals, j_vals)
 
 ##########################################
-# - Vertical-time plots of BGC variables -
-# Drammensfjord: 16, 22,; 10, 44 
-# Inner Oslofjord 20, 39, 9, 36,: 
-# Inner Oslofjord  ans 20, 39, 9, 36,: 
-plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 23, 62, times, depth, folder)
-plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 50, 67, times, depth, folder)
-plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, 32, 5, times, depth, folder)
+# - Vertical-time plots of BGC variables at three Black Sea sites -
+# Centres of the Western and Eastern central gyres, and ~10 km offshore of Gelendzhik
+# (station coast 38.06°E, 44.56°N; the point sits SW of it, over the open sea).
+western_gyre = grid_ij(31.0, 43.0)
+eastern_gyre = grid_ij(38.0, 42.8)
+gelendzhik   = grid_ij(37.97, 44.49)
+@info "ztime sites (i,j): W-gyre=$western_gyre, E-gyre=$eastern_gyre, Gelendzhik=$gelendzhik"
+plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, western_gyre..., times, depth, folder)
+plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, eastern_gyre..., times, depth, folder)
+plot_ztime(NUT, O₂, O₂_sat, P, HET, T, DOM, POM, S, gelendzhik...,   times, depth, folder)
 
 ##########################################
 # AVERAGED VALUES OVER THE VOLUME
-#    days = ds["times"][:] ./ 4.0   # seconds → days
    nt = length(times)
-   dt_days = 6 / 24     # 0.25  
-   times_days = (0:nt-1) .* dt_days
-#    day_index = plot_day * round(Int, length(times) / 365)   
+   # Derive the output interval from the time axis rather than assuming it.
+   dt_days = length(times) > 1 ? (times[2] - times[1]) / 86400 : 1.0
+   times_days = times ./ 86400
 
     # Allocate arrays
     Int_S   = zeros(nt)
@@ -709,15 +895,16 @@ end
 # - Maps and transects at selected dates -
 
 bottom_layer   = Nz
-depth_indexes  = [Nz]
+# Surface (k = Nz) and the 100 m layer; bottom maps are drawn separately below.
+depth_indexes  = [surface_index, depth_100m_index]
 fig_width      = 1900
 fig_height     = 850
 
 for plot_day in plot_dates
-    day_index = plot_day * round(Int, length(times) / 365)
+    day_index = day_index_for(plot_day)
 
     for depth_index in depth_indexes
-        println("Plotting full map figure for day $plot_day ...")
+        println("Plotting full map figure for day $plot_day at depth index $depth_index ...")
         ####################
         # vertical TRANSECTS
         T_transect = mask_transect_land!(vert_transect_slice(T, transect, day_index, Nz), transect, water_mask)
@@ -881,62 +1068,8 @@ for plot_day in plot_dates
 end
 
 ##########################################
-#        record_horizontal_tracer(Ci_free, times, folder, "Ci_free", "Ci_free [μM N]",
-#                                real_lon, real_lat;
-#                                colorrange=(0, 1), colormap=Reverse(:cherry), iz=Nz)
-
-
-if maps_animations_ 
-# ------------------ Movies ------------------
-    record_horizontal_tracer(T,   times, folder, "Tsurf",    PLOT[:T].label,
-                            real_lon, real_lat;
-                            colorrange=PLOT[:T].colorrange, colormap=PLOT[:T].colormap, iz=Nz, speed=animation_speed)
-    record_horizontal_tracer(S,   times, folder, "Ssurf",    PLOT[:S].label,
-                            real_lon, real_lat;
-                            colorrange=(0, 25), colormap=PLOT[:S].colormap, iz=Nz, speed=animation_speed)
-    record_horizontal_tracer(NUT, times, folder, "NUTsurf",  PLOT[:NUT].label,
-                            real_lon, real_lat;
-                            colorrange=PLOT[:NUT].colorrange, colormap=PLOT[:NUT].colormap, iz=Nz, speed=animation_speed)
-    record_horizontal_tracer(DOM, times, folder, "DOMsurf",  PLOT[:DOM].label,
-                            real_lon, real_lat;
-                            colorrange=(0, 5), colormap=Reverse(:cherry), iz=Nz, speed=animation_speed)
-    record_horizontal_tracer(O₂,  times, folder, "O2surf",   PLOT[:O2].label,
-                            real_lon, real_lat;
-                            colorrange=PLOT[:O2].colorrange, colormap=PLOT[:O2].colormap, iz=Nz, speed=animation_speed)
-    record_horizontal_tracer(P,   times, folder, "PHYsurf",  PLOT[:P].label,
-                            real_lon, real_lat;
-                            colorrange=PLOT[:P].colorrange, colormap=PLOT[:P].colormap, iz=Nz, speed=animation_speed)
-#for Iiz in 9:11
-#    record_horizontal_tracer(Ci_free,   times, folder, "Ci_free_surf",  PLOT[:Ci_free].label,
-#                            real_lon, real_lat;
-#                            colorrange=PLOT[:Ci_free].colorrange, colormap=PLOT[:Ci_free].colormap, iz=Iiz, speed=animation_speed)#
-#end
-
-    if Ci_
-        record_horizontal_tracer(Ci_free .+ Ci_DOM, times, folder, "Ci_float", PLOT[:Ci_float].label,
-                                real_lon, real_lat;
-                                colorrange=PLOT[:Ci_float].colorrange, colormap=PLOT[:Ci_float].colormap, iz=Nz, speed=animation_speed)
-        record_horizontal_tracer(Ci_free, times, folder, "Ci_free", PLOT[:Ci_free].label,
-                                real_lon, real_lat;
-                                colorrange=PLOT[:Ci_free].colorrange, colormap=PLOT[:Ci_free].colormap, iz=Nz, speed=animation_speed)
-        record_horizontal_tracer(Ci_PHY,  times, folder, "Ci_PHY",  PLOT[:Ci_PHY].label,
-                                real_lon, real_lat;
-                                colorrange=PLOT[:Ci_PHY].colorrange, colormap=PLOT[:Ci_PHY].colormap, iz=Nz, speed=animation_speed)
-        record_horizontal_tracer(Ci_HET,  times, folder, "Ci_HET",  PLOT[:Ci_HET].label,
-                                real_lon, real_lat;
-                                colorrange=PLOT[:Ci_HET].colorrange, colormap=PLOT[:Ci_HET].colormap, iz=Nz, speed=animation_speed)
-        record_horizontal_tracer(Ci_POM,  times, folder, "Ci_POM",  PLOT[:Ci_POM].label,
-                                real_lon, real_lat;
-                                colorrange=PLOT[:Ci_POM].colorrange, colormap=PLOT[:Ci_POM].colormap, iz=Nz, speed=animation_speed)
-        record_horizontal_tracer(Ci_DOM,  times, folder, "Ci_DOM",  PLOT[:Ci_DOM].label,
-                                real_lon, real_lat;
-                                colorrange=PLOT[:Ci_DOM].colorrange, colormap=PLOT[:Ci_DOM].colormap, iz=Nz, speed=animation_speed)
-    end
-
-    record_bottom_tracer(O₂, "O2_bottom", Nz, times, folder,
-                        real_lon, real_lat;
-                        colorrange=(0, 350), colormap=PLOT[:O2].colormap, figsize=(400, 550), speed=animation_speed)
-end
+# Per-tracer surface / 100 m / bottom animations are produced near the top of the script,
+# in the "ANIMATIONS (produced first)" section.
 ##########################################
 #-------Six animation in 1 figure---------
 if six_animations_
