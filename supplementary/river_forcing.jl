@@ -166,7 +166,8 @@ end
 
 river_S = 0.3 #concentrtaion of added contaminant, i.e. MP=0.785164118 mg/m3
 #river_Ci_ = 0.785164118 #concentrtaion of added contaminant, i.e. MP=0.785164118 mg/m3
-river_Ci_ = 1300.0 #concentrtaion of added contaminant, i.e. Tributylphosphate 0.07-3396 ug/m3 (NEA)
+#river_Ci_ = 86.0 #concentrtaion of added contaminant, i.e. Tributylphosphate 0.07-3396 ug/m3 (NEA)
+river_Ci_ = 300.0 #concentrtaion of added contaminant, i.e. Benzotriazole 24-361 ug/m3 (NEA)
 
 # Repeat with multiplied parameters + 4th constant contaminant
 param_names_mod = [param_names..., "river_S", "river_Ci"]

@@ -61,7 +61,7 @@ This file is organized: pure BGC code first, then Ci_ additions (when enabled).
 @inline DOM_decay_denitr(r_dom_nut_nut, DOM, O₂, O2_suboxic, NUT) =
     NUT < 0.05 ? zero(NUT) : 
     r_dom_nut_nut * DOM * F_subox(O₂, O2_suboxic) * F_ox(NUT, 0.1)
-#! depends on NUT (NO3+NO2) and DOM (NH4+Urea+"real"DON) ! depends on T ! stops at NUT<0.01 
+#! depends on NUT (NO3+NO2) and DOM (NH4+Urea+"real"DON) ! depends on T ! stops at NUT<0.05 
 
 # =====================================================================
 # Pure BGC tendency functions (active when Ci_ == false)

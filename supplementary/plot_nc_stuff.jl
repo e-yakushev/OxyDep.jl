@@ -27,6 +27,7 @@ export prettydays,
        plot_bottom_depth_map!,
        compute_pressure_from_depth,
        compute_oxygen_saturation_fields,
+    compute_bottom_index_from_tracer,
        compute_bottom_index_from_O2,
        vert_transect_slice,
        make_bottom_depth_and_transect_figure,
@@ -38,7 +39,10 @@ export prettydays,
        record_bottom_tracer,
        get_365_days_indices,
        plot_six_animations_365_days,
-       prepare_six_animations
+       prepare_six_animations,
+       geographic_aspect_ratio,
+       map_aspect,
+       map_axis_size
 
 # ----------------------------------------------------------
 # Basic utilities
@@ -84,13 +88,51 @@ end
 get_interior(A, inds...) =
     hasmethod(interior, Tuple{typeof(A),Vararg{Any}}) ? interior(A, inds...) : A[inds...]
 
-# Below-bottom cells in a point's depth–time slice are stored as exact zeros;
-# turn them into NaN so a heatmap drawn with `nan_color = LAND_COLOR` shows the
-# bottom in the land colour instead of the low end of the colour scheme.
-function bottom_to_nan(slice)
-    masked = Float64.(slice)
-    @. masked = ifelse(masked == 0, NaN, masked)
-    return masked
+# Calculate geographic aspect ratio (lon/lat) in km for map proportions
+# lon_range and lat_range are coordinate vectors or (min, max) tuples.
+function geographic_aspect_ratio(lon_range, lat_range)
+    R = 6371.0  # Earth radius in km
+    
+    if isa(lon_range, AbstractVector)
+        lon_min, lon_max = minimum(lon_range), maximum(lon_range)
+    else
+        lon_min, lon_max = lon_range
+    end
+    if isa(lat_range, AbstractVector)
+        lat_min, lat_max = minimum(lat_range), maximum(lat_range)
+    else
+        lat_min, lat_max = lat_range
+    end
+    
+    # Great-circle distance for latitude span
+    φ1 = deg2rad(lat_min); φ2 = deg2rad(lat_max)
+    dφ = deg2rad(lat_max - lat_min)
+    lat_dist = 2R * asin(min(1.0, sqrt(sin(dφ/2)^2)))
+    
+    # Great-circle distance for longitude span at mean latitude
+    mean_lat = (lat_min + lat_max) / 2
+    φ_mean = deg2rad(mean_lat)
+    dλ = deg2rad(lon_max - lon_min)
+    lon_dist = R * 2 * asin(min(1.0, sqrt(sin(dλ/2)^2 * cos(φ_mean)^2)))
+    
+    return lon_dist / lat_dist
+end
+
+# East-west over north-south extent in km of a map whose cell centres are `longitudes` and
+# `latitudes`, measured to the outer cell edges.
+function map_aspect(longitudes, latitudes)
+    nx, ny = length(longitudes), length(latitudes)
+    longitude_span = (last(longitudes) - first(longitudes)) * nx / (nx - 1)
+    latitude_span = (last(latitudes) - first(latitudes)) * ny / (ny - 1)
+    mean_latitude = (first(latitudes) + last(latitudes)) / 2
+    return abs(longitude_span * cosd(mean_latitude) / latitude_span)
+end
+
+# Axis `(width, height)` in pixels with the map's true proportions, the longer side `longest`.
+function map_axis_size(longitudes, latitudes; longest=300)
+    aspect = map_aspect(longitudes, latitudes)
+    return aspect >= 1 ? (longest, round(Int, longest / aspect)) :
+                         (round(Int, longest * aspect), longest)
 end
 
 # ----------------------------------------------------------
@@ -103,7 +145,7 @@ function plot_ztime(NUT, O₂, O₂_sat, PHY, HET, T, DOM, POM, S, i, j, times, 
     axis_kwargs = (
         xlabel = "Time (days)",
         ylabel = "z (m)",
-        xticks = (0:50:times[end]),
+        xticks = (0:50:times[end] / days),
         xtickformat = "{:.0f}",
     )
 
@@ -163,7 +205,8 @@ end
 # Depth–time slices of the Ci fields at a single horizontal point, mirroring
 # `plot_ztime`. Dissolved (`Ci_float`), particulate (`Ci_part`) and total
 # (`Ci_tot`) carbon are derived from the stored Ci components.
-function plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, i, j, times, z, folder)
+function plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, i, j, times, z, folder;
+                       plot_config=nothing)
     fig = Figure(size=(1500, 1000), fontsize=20)
 
     axis_kwargs = (
@@ -180,24 +223,31 @@ function plot_ztime_Ci(Ci_free, Ci_DOM, Ci_PHY, Ci_HET, Ci_POM, i, j, times, z, 
     Ci_POM_slice  = bottom_to_nan(get_interior(Ci_POM, i, j, :, :)')
     Ci_float_slice = Ci_free_slice .+ Ci_DOM_slice
     Ci_part_slice  = Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
-    Ci_tot_slice   = Ci_free_slice .+ Ci_DOM_slice .+ Ci_PHY_slice .+ Ci_HET_slice .+ Ci_POM_slice
+    Ci_tot_slice   = Ci_float_slice .+ Ci_part_slice
 
     panels = [
-        ("Ci_free [mg/m³]", Ci_free_slice),
-        ("Ci_DOM [mg/m³]",  Ci_DOM_slice),
-        ("Ci_PHY [mg/m³]",  Ci_PHY_slice),
-        ("Ci_HET [mg/m³]",  Ci_HET_slice),
-        ("Ci_POM [mg/m³]",  Ci_POM_slice),
-        ("Ci_float [mg/m³]", Ci_float_slice),
-        ("Ci_part [mg/m³]",  Ci_part_slice),
-        ("Ci_tot [mg/m³]",   Ci_tot_slice),
+        (:Ci_free, Ci_free_slice),
+        (:Ci_DOM, Ci_DOM_slice),
+        (:Ci_PHY, Ci_PHY_slice),
+        (:Ci_HET, Ci_HET_slice),
+        (:Ci_POM, Ci_POM_slice),
+        (:Ci_float, Ci_float_slice),
+        (:Ci_part, Ci_part_slice),
+        (:Ci_tot, Ci_tot_slice),
     ]
 
-    for (panel, (title_str, data)) in enumerate(panels)
+    for (panel, (name, data)) in enumerate(panels)
         row    = div(panel - 1, 3) + 1
         column = mod(panel - 1, 3) + 1
+        config = isnothing(plot_config) ? nothing : plot_config[name]
+        title_str = isnothing(config) ? "$name [mg/m³]" : config.label
         ax = Axis(fig[row, 2column - 1]; title=title_str, axis_kwargs...)
-        hm = heatmap!(times / days, z, data, colormap=:turbo, nan_color=LAND_COLOR)
+        hm = if isnothing(config)
+            heatmap!(times / days, z, data, colormap=:turbo, nan_color=LAND_COLOR)
+        else
+            heatmap!(times / days, z, data, colormap=config.colormap,
+                     colorrange=config.colorrange, nan_color=LAND_COLOR)
+        end
         Colorbar(fig[row, 2column], hm)
     end
 
@@ -211,16 +261,19 @@ end
 
 function plot_param_transect(Par_transect_slice, title_str, depth, transect, folder;
                              colormap=:turbo, day_index=1, whiteline=1.0, colorrange=nothing,
-                             landmask=nothing)
+                             distance=nothing, name=nothing)
 
     depth = vec(depth)
     nmax  = length(transect)
 
-    dist = zeros(Float64, nmax)
-    for n in 2:nmax
-        (_, i1, j1, _) = transect[n-1]
-        (_, i2, j2, _) = transect[n]
-        dist[n] = dist[n-1] + hypot(i2 - i1, j2 - j1) * 0.2
+    # Without `distance`, cells are assumed 0.2 km apart (the inner Oslofjord grid).
+    dist = isnothing(distance) ? zeros(Float64, nmax) : Float64.(distance)
+    if isnothing(distance)
+        for n in 2:nmax
+            (_, i1, j1, _) = transect[n-1]
+            (_, i2, j2, _) = transect[n]
+            dist[n] = dist[n-1] + hypot(i2 - i1, j2 - j1) * 0.2
+        end
     end
 
     fig = Figure(size=(900, 450), fontsize=24)
@@ -265,9 +318,9 @@ function plot_param_transect(Par_transect_slice, title_str, depth, transect, fol
         Colorbar(fig[1, 2], hm, label=title_str, width=25)
     end
 
-    title_short = title_str[1:something(findfirst('[', title_str), length(title_str)+1)-1]
+    title_short = strip(title_str[1:something(findfirst('[', title_str), length(title_str)+1)-1])
 
-    filename = joinpath(folder, "transect_$(title_short)_day_$(day_index).png")
+    filename = joinpath(folder, "transect_$(something(name, title_short))_day_$(day_index).png")
     save(filename, fig, px_per_unit=2)
 
     @info "Saved plot to $filename"
@@ -282,25 +335,38 @@ end
 
 function plot_bottom_depth_map!(fig, pos, bottom_z::AbstractMatrix{<:Integer}, z_vals::AbstractVector;
                                 title_str="Bottom depth [m]", use_abs=true,
-                                colormap=:viridis, whiteline=0.0)
-    depth_map = [z_vals[bottom_z[i, j]] for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
+                                colormap=:viridis, whiteline=0.0, land_mask=nothing,
+                                longitudes=nothing, latitudes=nothing)
+    depth_map = [bottom_z[i, j] == 0 || (!isnothing(land_mask) && land_mask[i, j]) ?
+                 NaN : Float64(z_vals[bottom_z[i, j]])
+                 for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
     if use_abs
         depth_map = abs.(depth_map)
     end
 
-    @. depth_map = ifelse(bottom_z == 0, NaN, depth_map)
-
     finite_vals = depth_map[isfinite.(depth_map)]
     colorrange = isempty(finite_vals) ? (0.0, 1.0) : (minimum(finite_vals), maximum(finite_vals))
 
-    ax = Axis(fig[pos...]; title=title_str,
-              width=200, height=300,
-              xlabel="", ylabel="")
-    hm = heatmap!(ax, depth_map; colorrange=colorrange,
-                  colormap=colormap, nan_color=LAND_COLOR)
-    if whiteline != 0.0
-        contour!(ax, depth_map; levels=[whiteline], color=:white,
-                 linewidth=4, linestyle=:dot)
+    if isnothing(longitudes) || isnothing(latitudes)
+        ax = Axis(fig[pos...]; title=title_str,
+                  width=200, height=300,
+                  xlabel="", ylabel="")
+        hm = heatmap!(ax, depth_map; colorrange=colorrange,
+                      colormap=colormap, nan_color=:silver)
+        if whiteline != 0.0
+            contour!(ax, depth_map; levels=[whiteline], color=:white,
+                     linewidth=4, linestyle=:dot)
+        end
+    else
+        width, height = map_axis_size(longitudes, latitudes; longest=800)
+        ax = Axis(fig[pos...]; title=title_str, width=width, height=height,
+                  xlabel="Longitude (°E)", ylabel="Latitude (°N)")
+        hm = heatmap!(ax, longitudes, latitudes, depth_map; colorrange=colorrange,
+                      colormap=colormap, nan_color=:silver)
+        if whiteline != 0.0
+            contour!(ax, longitudes, latitudes, depth_map; levels=[whiteline], color=:white,
+                     linewidth=4, linestyle=:dot)
+        end
     end
     Colorbar(fig[pos[1], pos[2]+1], hm, vertical=true)
 end
@@ -357,12 +423,12 @@ function compute_oxygen_saturation_fields(T, S, Pressure, O₂)
     return O₂_sat_val, O₂_sat
 end
 
-function compute_bottom_index_from_O2(O₂, Nz)
-    bottom_z = ones(Int, size(O₂, 1), size(O₂, 2))
-    for i = 1:size(O₂, 1)
-        for j = 1:size(O₂, 2)
-            for k = 1:size(O₂, 3)
-                if O₂[i, j, k, 1] != 0
+function compute_bottom_index_from_tracer(tracer, Nz)
+    bottom_z = ones(Int, size(tracer, 1), size(tracer, 2))
+    for i = 1:size(tracer, 1)
+        for j = 1:size(tracer, 2)
+            for k = 1:size(tracer, 3)
+                if tracer[i, j, k, 1] != 0
                     bottom_z[i, j] = k
                     break
                 end
@@ -374,6 +440,8 @@ function compute_bottom_index_from_O2(O₂, Nz)
     end
     return bottom_z
 end
+
+compute_bottom_index_from_O2(O₂, Nz) = compute_bottom_index_from_tracer(O₂, Nz)
 
 # ----------------------------------------------------------
 # Vertical transect slice
@@ -392,19 +460,23 @@ end
 # Depth map + transect figure
 # ----------------------------------------------------------
 
-function make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon, real_lat, i_vals, j_vals)
-    fig_depth_map = Figure(size=(1200, 1000))
+function make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon, real_lat, i_vals, j_vals;
+                                               land_mask=nothing)
+    width, height = map_axis_size(real_lon, real_lat; longest=1000)
+    fig_depth_map = Figure()
 
     ax_depth = Axis(fig_depth_map[1, 1], title="Bottom depth (m)",
                     xlabel="Longitude (°E)",
-                    ylabel="Latitude (°N)")
+                    ylabel="Latitude (°N)",
+                    width=width, height=height)
 
     lon_vals = real_lon[i_vals]
     lat_vals = real_lat[j_vals]
 
-    depth_map = [depth[bottom_z[i, j]] for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
+    depth_map = [bottom_z[i, j] == 0 || (!isnothing(land_mask) && land_mask[i, j]) ?
+                 NaN : Float64(depth[bottom_z[i, j]])
+                 for i in 1:size(bottom_z, 1), j in 1:size(bottom_z, 2)]
     depth_map = abs.(depth_map)
-    @. depth_map = ifelse(bottom_z == 0, NaN, depth_map)
 
     hm = heatmap!(ax_depth, real_lon, real_lat, depth_map; colormap=Reverse(:oslo25),
                   nan_color=LAND_COLOR)
@@ -415,6 +487,7 @@ function make_bottom_depth_and_transect_figure(folder, bottom_z, depth, real_lon
                       linewidth=2.5,
                       linestyle=:solid)
 
+    resize_to_layout!(fig_depth_map)
     save(joinpath(folder, "Bottom_depth_and_transect_map.png"), fig_depth_map)
     println("Saved: Bottom_depth_and_transect_map.png")
 end
@@ -435,8 +508,9 @@ function plot_tracer_subplot_map!(fig, pos, data, title_str, longitudes, latitud
         latitudes = range(first(latitudes), last(latitudes), length=nj)
     end
 
+    width, height = map_axis_size(longitudes, latitudes)
     ax = Axis(fig[pos...]; title=title_str,
-              width=180, height=300,
+              width=width, height=height,
               xlabel="Longitude (°E)", ylabel="Latitude (°N)")
 
     field = Float64.(data)
@@ -512,6 +586,12 @@ end
 # Movies: horizontal and bottom
 # ----------------------------------------------------------
 
+function movie_output_path(folder, filename)
+    movie_folder = joinpath(folder, "movie")
+    mkpath(movie_folder)
+    return joinpath(movie_folder, filename)
+end
+
 function record_horizontal_tracer(tracer, times, folder, name, label,
                                   longitudes, latitudes;
                                   colorrange=(-1, 30), colormap=:magma,
@@ -538,15 +618,17 @@ function record_horizontal_tracer(tracer, times, folder, name, label,
     end
     title = @lift "$label at $(prettydays(times[$iter]))"
 
-    fig = Figure(size=(400, 550), fontsize=20)
-    ax  = Axis(fig[1, 1]; title=title,
+    width, height = map_axis_size(longitudes, latitudes; longest=600)
+    fig = Figure(fontsize=20)
+    ax  = Axis(fig[1, 1]; title=title, width=width, height=height,
                xlabel="Longitude (°E)", ylabel="Latitude (°N)")
     hm  = heatmap!(ax, longitudes, latitudes, Ti,
                    colorrange=colorrange, colormap=colormap,
                    nan_color=LAND_COLOR, lowclip=ZERO_COLOR)
     Colorbar(fig[0, 1], hm, vertical=false)
+    resize_to_layout!(fig)
 
-    record(fig, joinpath(folder, "movie_$(name)_iz_$iz.gif"), 1:Nt,
+    record(fig, movie_output_path(folder, "movie_$(name)_iz_$iz.gif"), 1:Nt,
            framerate=framerate) do i
         iter[] = i
     end
@@ -556,27 +638,31 @@ end
 function record_bottom_tracer(variable, var_name, Nz, times, folder,
                               longitudes, latitudes;
                               colorrange=(-1, 350), colormap=:turbo,
-                              figsize=(1000, 400), speed=3.0, water_mask=nothing)
+                              figsize=(1000, 400), speed=3.0,
+                              bottom_z=nothing, land_mask=nothing, label="$(var_name), μM")
     dt_days = (times[2] - times[1]) / 86400.0  # snapshot interval in days
     framerate = max(1, round(Int, speed / dt_days))
-    bottom_z = ones(Int, size(variable, 1), size(variable, 2))
-    for i = 1:size(variable, 1)
-        for j = 1:size(variable, 2)
-            for k = size(variable, 3):-1:1
-                if variable[i, j, k, 1] == 0
-                    bottom_z[i, j] = k
-                    if k != Nz
-                        bottom_z[i, j] = k + 1
+    Nt = length(times)
+    if isnothing(bottom_z)
+        bottom_z = ones(Int, size(variable, 1), size(variable, 2))
+        for i = 1:size(variable, 1)
+            for j = 1:size(variable, 2)
+                for k = size(variable, 3):-1:1
+                    if variable[i, j, k, 1] == 0
+                        bottom_z[i, j] = k
+                        if k != Nz
+                            bottom_z[i, j] = k + 1
+                        end
+                        break
                     end
-                    break
                 end
             end
         end
     end
 
-    landmask = water_mask === nothing ? nothing :
-               .!dropdims(any(water_mask, dims=3), dims=3)
-    lower = colorrange === nothing ? 0.0 : colorrange[1]
+    bottom_slice(n) = [Float64(variable[i, j, bottom_z[i, j], n])
+                       for i in 1:size(variable, 1), j in 1:size(variable, 2)]
+    isnothing(land_mask) && (land_mask = static_land_mask(bottom_slice, Nt))
 
     iter = Observable(1)
     f = @lift begin
@@ -589,17 +675,20 @@ function record_bottom_tracer(variable, var_name, Nz, times, folder,
         x
     end
 
-    title = @lift "bottom $(var_name), μM at " * prettydays(times[$iter])
+    title = @lift "bottom $label at " * prettydays(times[$iter])
+    # `figsize` only sets the starting size: the figure is fitted to the map's true proportions.
+    width, height = map_axis_size(longitudes, latitudes; longest=600)
     fig = Figure(size=figsize)
-    ax  = Axis(fig[1, 1]; title=title,
+    ax  = Axis(fig[1, 1]; title=title, width=width, height=height,
                xlabel="Longitude (°E)", ylabel="Latitude (°N)")
     hm  = heatmap!(ax, longitudes, latitudes, f,
                    colorrange=colorrange, colormap=colormap,
                    nan_color=LAND_COLOR, lowclip=ZERO_COLOR)
-    Colorbar(fig[0, 1], hm, vertical=false, label="$(var_name), μM")
+    Colorbar(fig[0, 1], hm, vertical=false, label=label)
+    resize_to_layout!(fig)
 
     Nt = length(times)
-    record(fig, joinpath(folder, "movie_$(var_name).gif"), 1:Nt,
+    record(fig, movie_output_path(folder, "movie_$(var_name).gif"), 1:Nt,
            framerate=framerate) do i
         iter[] = i
     end
@@ -645,6 +734,7 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
     landmask = water_mask === nothing ? nothing : .!view(water_mask, :, :, iz)
 
     fig = Figure(size=figsize, fontsize=fontsize)
+    map_width, map_height = map_axis_size(longitudes, latitudes; longest=500)
     axes_vec     = Any[]
     heatmaps_vec = Any[]
 
@@ -653,6 +743,7 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
         col = ((i - 1) % 3) + 1
 
         ax = Axis(fig[row, col*2-1],
+                  width=map_width, height=map_height,
                   xlabel=(row == 2 ? "Longitude (°E)" : ""),
                   ylabel=(col == 1 ? "Latitude (°N)" : ""),
                   title=labels[i])
@@ -692,8 +783,9 @@ function plot_six_animations_365_days(tracers, times_seconds, folder, labels, lo
 
     rowgap!(fig.layout, 15)
     colgap!(fig.layout, 10)
+    resize_to_layout!(fig)
 
-    output_file = joinpath(folder, "six_animations_365days_iz_$iz.gif")
+    output_file = movie_output_path(folder, "six_animations_365days_iz_$iz.gif")
     @info "Starting 365-day animation recording with $Nt frames..."
     @info "Output file: $output_file"
     @info "Frame rate: $framerate fps"

@@ -12,27 +12,27 @@
 # including products for lubrication, washing and coatings, expected to be 
 # discharged via WWTP effluents and coastal runoff
 # Partitioning coefficients, L/kg (benzotriazole: 31–79; 77.62 per ECHA)
-#Kow_bio = 79.0           # partitioning coeff. BIO/water
-#Kow_pom = 79.0           # partitioning coeff. POM/water
-#Kow_dom = 79.0           # partitioning coeff. DOM/water
+Kow_bio = 79.0           # partitioning coeff. BIO/water
+Kow_pom = 79.0           # partitioning coeff. POM/water
+Kow_dom = 79.0           # partitioning coeff. DOM/water
 # Decay rates (1/d) (benzotriazole)
-#K_biodegrad = 0.00066      # biodegradation, oxic (658–1050 d half-life)
-#K_biodegrad_anae = 0.00066 # biodegradation, anaerobic
-#K_hydrolysis = 0.00066     # hydrolysis (0.0019 per ECHA)
-#K_photolysis = 0.024       # photolysis (half-life ~4 weeks, up to 0.495 1/d)
+K_biodegrad = 0.00066      # biodegradation, oxic (658–1050 d half-life)
+K_biodegrad_anae = 0.00066 # biodegradation, anaerobic
+K_hydrolysis = 0.00066     # hydrolysis (0.0019 per ECHA)
+K_photolysis = 0.024       # photolysis (half-life ~4 weeks, up to 0.495 1/d)
 
 # Tributylphosphate (CAS 126-73-8): a polymer additive and pH regulator 
 # with numerous application areas, expected to be discharged via WWTP 
 # effluents, coastal runoff, and air;
 # Partitioning coefficients, L/kg (Tributylphosphate: 31–79; 77.62 per ECHA)
-Kow_bio = 10000.0        # partitioning coeff. BIO/water (log Kow=4, OECD)
-Kow_pom = 10000.0        # partitioning coeff. POM/water
-Kow_dom = 10000.0        # partitioning coeff. DOM/water
+#Kow_bio = 10000.0        # partitioning coeff. BIO/water (log Kow=4, OECD)
+#Kow_pom = 10000.0        # partitioning coeff. POM/water
+#Kow_dom = 10000.0        # partitioning coeff. DOM/water
 # Decay rates (1/d) (Tributylphosphate)
-K_biodegrad = 0.099       # biodegradation, oxic (half-life <7 days, ECHA)
-K_biodegrad_anae = 0.099  # biodegradation, anaerobic
-K_hydrolysis = 0.00019    # hydrolysis (half-life 11.45 years, USEPA)
-K_photolysis = 0.0        # photolysis (?)
+#K_biodegrad = 0.099       # biodegradation, oxic (half-life <7 days, ECHA)
+#K_biodegrad_anae = 0.099  # biodegradation, anaerobic
+#K_hydrolysis = 0.00019    # hydrolysis (half-life 11.45 years, USEPA)
+#K_photolysis = 0.0        # photolysis (?)
 
 # Q10 temperature dependence of the decay rates
 q10 = 2.0                # rate change at 10 °C
