@@ -1,14 +1,13 @@
 # Regrids the Aniva Bay - La Perouse bathymetry of `misc/aniva_bathymetry_Arkhipkin.nc` onto a
-# ~500 m model grid over 142.08-143.45°E, 46.03-46.75°N, and writes it in the layout FjordSim's
+# ~1 km model grid over 142.08-143.45°E, 46.03-46.75°N, and writes it in the layout FjordSim's
 # `simulation_grid` reads: `lon` and `lat` cell centres, `z_faces`, and `h(lon, lat)` as bottom
-# height (negative below sea level, 0 on land).
+# height (negative below sea level, 0 on land). The wet depths are smoothed and then snapped to the
+# nearest `z_faces` entry, so every bottom cell is a full cell.
 #
 #   julia --project=/home/eya/src/FjordSim.jl prepare_bathymetry_aniva.jl
 #
-# 0.72° of latitude is 80.1 km, so 160 rows give Δy = 500 m; 1.37° of longitude is 105.1 km at the
-# box's mid-latitude 46.39°N, so 210 columns give Δx = 504 m on the southern edge and 497 m on the
-# northern. The model reads the grid size and box from this file, so a setup using it states the
-# same `size`, `longitude`, `latitude` and `z_faces` in its `EvenGrid`.
+# The model reads the grid size and box from this file, so a setup using it states the same `size`,
+# `longitude`, `latitude` and `z_faces` in its `EvenGrid`.
 
 using FjordSim: fjord_data_root
 using NCDatasets
@@ -20,22 +19,87 @@ const PLOT_FILE = "bathymetry_aniva.png"
 
 const LONGITUDE = (142.08, 143.45)
 const LATITUDE = (46.03, 46.75)
-const SIZE = (210, 160)
+#const SIZE = (210, 160)
+#
+#const Z_FACES = [
+#    -120.0, -110.0, -100.0, -95.0, -90.0, -85.0, -80.0, -75.0, -70.0, 
+#    -65.0, -60.0, -55.0, -50.0, -48.0, -46.0, -44.0, -42.0, -40.0, -38.0,
+#    -36.0, -34.0, -32.0, -30.0, -29.0, -28.0, -27.0, -26.0, -25.0, -24.0,
+#    -23.0, -22.0, -21.0, -20.0, -19.0, -18.0, -17.0, -16.0, -15.0, -14.0,
+#    -13.0, -12.0, -11.0, -10.0, -9.5, -9.0, -8.5, -8.0, -7.5, -7.0, -6.5, 
+#    -6.0, -5.5, -5.0, -4.5, -4.0, -3.5, -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0,
+#]
+const SIZE = (105, 80)
 
 const Z_FACES = [
     -120.0, -110.0, -100.0, -95.0, -90.0, -85.0, -80.0, -75.0, -70.0, 
-    -65.0, -60.0, -55.0, -50.0, -48.0, -46.0, -44.0, -42.0, -40.0, -38.0,
-    -36.0, -34.0, -32.0, -30.0, -29.0, -28.0, -27.0, -26.0, -25.0, -24.0,
-    -23.0, -22.0, -21.0, -20.0, -19.0, -18.0, -17.0, -16.0, -15.0, -14.0,
-    -13.0, -12.0, -11.0, -10.0, -9.5, -9.0, -8.5, -8.0, -7.5, -7.0, -6.5, 
-    -6.0, -5.5, -5.0, -4.5, -4.0, -3.5, -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0,
+    -65.0, -60.0, -55.0, -50.0, -45.0, -40.0, -35.0, -30.0, -25.0, -20.0, 
+    -15.0, -10.0, -5.0, -2.0, -1.0, 0.0,
 ]
 
 # Cells shallower than this become land: the 1 m surface layer cannot hold a wet cell of a few
 # centimetres, and wind stress on one accelerates it past stability within days.
 const MINIMUM_DEPTH = 2.0
 
+# Passes of a 3 x 3 mean over the wet cells before snapping to the faces. Under `PartialCellBottom`
+# an unsnapped depth leaves bottom cells down to 0.2 of their nominal height; the sediment fluxes
+# are divided by that height, and a z-level staircase with such slivers made the bottom-layer T, S
+# and OxyDep tracers spike at the depth steps.
+const SMOOTHING_PASSES = 2
+
 cell_centers(range, n) = [range[1] + (i - 1 // 2) * (range[2] - range[1]) / n for i in 1:n]
+
+"""
+    smooth_wet(height, passes)
+
+`height` after `passes` of the mean over the wet cells of each wet cell's 3 x 3 neighbourhood; land
+stays land and does not enter the mean.
+"""
+function smooth_wet(height, passes)
+    Nx, Ny = size(height)
+    for _ in 1:passes
+        smoothed = copy(height)
+        for j in 1:Ny, i in 1:Nx
+            height[i, j] < 0 || continue
+            total = 0.0
+            neighbours = 0
+            for nj in max(1, j - 1):min(Ny, j + 1), ni in max(1, i - 1):min(Nx, i + 1)
+                height[ni, nj] < 0 || continue
+                total += height[ni, nj]
+                neighbours += 1
+            end
+            smoothed[i, j] = total / neighbours
+        end
+        height = smoothed
+    end
+    return height
+end
+
+"""
+    snap_to_faces(height, z_faces)
+
+Each wet `height` moved to the nearest face of `z_faces` below sea level.
+"""
+function snap_to_faces(height, z_faces)
+    faces = filter(<(0), z_faces)
+    return map(value -> value < 0 ? faces[argmin(abs.(faces .- value))] : value, height)
+end
+
+"""
+    level_steps(height, z_faces)
+
+The count of 4-neighbour wet pairs whose bottom faces are 0, 1, 2 and more than 2 levels apart.
+"""
+function level_steps(height, z_faces)
+    level(value) = searchsortedfirst(z_faces, value)
+    counts = zeros(Int, 4)
+    Nx, Ny = size(height)
+    for j in 1:Ny, i in 1:Nx, (ni, nj) in ((i + 1, j), (i, j + 1))
+        (ni <= Nx && nj <= Ny && height[i, j] < 0 && height[ni, nj] < 0) || continue
+        counts[min(abs(level(height[i, j]) - level(height[ni, nj])), 3) + 1] += 1
+    end
+    return counts
+end
 
 """
     bracket(axis, x)
@@ -190,9 +254,12 @@ function prepare_bathymetry_aniva()
 
     shallow = (height .< 0) .& (height .> -MINIMUM_DEPTH)
     height[shallow] .= 0
+    height = snap_to_faces(smooth_wet(height, SMOOTHING_PASSES), Z_FACES)
     connected = largest_water_body(height .< 0)
     disconnected = (height .< 0) .& .!connected
     height[disconnected] .= 0
+    steps = level_steps(height, Z_FACES)
+    @info "Neighbouring bottom faces 0, 1, 2 and >2 levels apart: $(join(steps, ", "))"
 
     wet = height .< 0
     @info "Aniva bathymetry: $(SIZE[1]) x $(SIZE[2]) cells, $(count(wet)) wet; " *
@@ -211,8 +278,9 @@ function prepare_bathymetry_aniva()
         output.attrib["history"] =
             "Mean of the wet source nodes in each of $(SIZE[1]) x $(SIZE[2]) cells, wet where at " *
             "least half the nodes are; " *
-            "capped at $(first(Z_FACES)) m; cells shallower than $MINIMUM_DEPTH m and outside the " *
-            "largest connected water body set to land (h = 0)"
+            "capped at $(first(Z_FACES)) m; cells shallower than $MINIMUM_DEPTH m set to land; " *
+            "$SMOOTHING_PASSES passes of a 3 x 3 wet mean, snapped to the nearest z face; " *
+            "cells outside the largest connected water body set to land (h = 0)"
         defVar(output, "lon", longitude, ("lon",);
             attrib = ["units" => "degrees_east", "long_name" => "cell centre longitude"])
         defVar(output, "lat", latitude, ("lat",);

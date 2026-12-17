@@ -27,7 +27,9 @@ Required submodels
 module OXYDEPModel
 
 # ======================================================================
-# Switch: which variable groups are modelled.
+# Switch: which variable groups are modelled. A case selects them by defining
+# `const OXYDEP_CI = true` (and optionally `const OXYDEP_CECI = false`) in the module it includes
+# this file from, before the include; without them Ci_ is false and CECi_ true.
 #   Ci_ = false → include only Oxydep_bgc.jl
 #                 (6 BGC tracers: NUT, P, HET, POM, DOM, O₂)
 #   Ci_ = true  → include Oxydep_bgc.jl AND a Ci transformation file
@@ -40,8 +42,10 @@ module OXYDEPModel
 # Both schemes share the same struct and the same five Ci tracers; each reads only the
 # parameters it needs.
 # ======================================================================
-const Ci_ = true
-const CECi_ = true
+case_switch(name, default) =
+    isdefined(parentmodule(@__MODULE__), name) ? getfield(parentmodule(@__MODULE__), name)::Bool : default
+const Ci_ = case_switch(:OXYDEP_CI, false)
+const CECi_ = case_switch(:OXYDEP_CECI, true)
 
 export OXYDEP
 export bgh_oxydep_boundary_conditions

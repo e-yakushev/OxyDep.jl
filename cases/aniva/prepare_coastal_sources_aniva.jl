@@ -2,9 +2,9 @@
 Run from this directory: julia prepare_coastal_sources_aniva.jl
 
 Reads rivers_aniva/ and bathymetry_aniva.nc under fjord_data_root("aniva"), then writes
-forcing_rivers_oxydep.nc in the current FjordSim river-file format. No downloads are made.
+forcing_rivers_aniva.nc in the current FjordSim river-file format. No downloads are made.
 Source CSVs are daily 2023 observations; the target window is 2023-01-01 through
-2024-01-01, with the final daily record held for the padding day. All tracers, including
+2023-01-01, with the final daily record held for the padding day. All tracers, including
 oxygen, are read directly from CSV — no parameterization.
 
 River coordinates below are longitude, latitude. FjordSim snaps them to coastal water cells
@@ -21,8 +21,8 @@ Required input files, one set per river id in RIVER_LOCATIONS and year in `years
 (2023 by default):
   river_temp_from_<id>_year_<year>.csv
   river_S_from_<id>_year_<year>.csv
-  river_N3_n_from_<id>_year_<year>.csv
-  river_R2_n_from_<id>_year_<year>.csv
+  river_NUT_from_<id>_year_<year>.csv
+  river_DOM_from_<id>_year_<year>.csv
   river_O2_from_<id>_year_<year>.csv
 
 Including this file defines AnivaCoastalSources.AnivaRiversConfig, usable as river_config
@@ -69,7 +69,7 @@ end
 function AnivaRiversConfig(;
     data_root = fjord_data_root("aniva"),
     directory = joinpath(data_root, "rivers_aniva"),
-    output_file = "forcing_rivers_oxydep.nc",
+    output_file = "forcing_rivers_aniva.nc",
     years = [2023],
     search_radius = 10,
     maximum_inflow_velocity = 1e-3,
@@ -88,10 +88,10 @@ function AnivaRiversConfig(;
     base = CSVRiversConfig(;
         data_root, directory, output_file, years, search_radius, maximum_inflow_velocity,
         locations, constants,
-        plot_file = "forcing_rivers_oxydep.png",
+        plot_file = "forcing_rivers_aniva.png",
         csv_tracers = [CSVTracer(name, suffix, 1.0, 0.0) for (name, suffix) in (
-                ("T", "temp"), ("S", "S"), ("NUT", "N3_n"),
-                ("DOM", "R2_n"), ("O₂", "O2"))],
+                ("T", "temp"), ("S", "S"), ("NUT", "NUT"),
+                ("DOM", "DOM"), ("O₂", "O2"))],
         discharge_directions = Dict(location.id => 1 for location in locations),
     )
     return AnivaRiversConfig(base, joinpath(data_root, output_file), missing_concentrations, target_year)
@@ -127,7 +127,7 @@ function river_records(config::AnivaRiversConfig, id, suffix)
         missing_rows = findall(isnan, values)
         if !isempty(missing_rows)
             first_valid = findfirst(isfinite, values)
-            config.missing_concentrations == :hold_first && suffix in ("N3_n", "R2_n") &&
+            config.missing_concentrations == :hold_first && suffix in ("NUT", "DOM") &&
                 !isnothing(first_valid) && all(row -> row < first_valid, missing_rows) ||
                 error("Missing concentrations in $filepath; only leading NUT/DOM blanks may be held")
             values[missing_rows] .= values[first_valid]

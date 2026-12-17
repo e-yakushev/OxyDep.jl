@@ -10,7 +10,7 @@ using CairoMakie: heatmap!, contour!, lines!
 using Statistics
 
 # Put the helper code in a separate file:
-include("plot_stuff.jl")
+include("plot_nc_stuff.jl")
 using .plot_nc_stuff
 import .plot_nc_stuff: prettydays, replace_zeros_with_NaN!, raw_slice, mark_water_zeros!,
        tracer_colorrange, LAND_COLOR, ZERO_COLOR, get_interior,
